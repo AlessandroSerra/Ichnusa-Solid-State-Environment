@@ -5,7 +5,7 @@ from typing import Sequence
 
 import numpy as np
 
-from ..structures import Atoms
+from ..core.structures import Atoms
 
 
 def write_poscar(filename: str | Path, atoms: Atoms, *, direct: bool = True) -> None:

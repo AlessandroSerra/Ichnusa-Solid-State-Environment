@@ -5,8 +5,8 @@ from pathlib import Path
 
 import numpy as np
 
-from ..constants import KCAL_MOL_TO_EV, PS_TO_FS, mass_from_symbol
-from ..structures import Atoms, Trajectory
+from ..core.constants import KCAL_MOL_TO_EV, PS_TO_FS, mass_from_symbol
+from ..core.structures import Atoms, Trajectory
 
 
 def write_lammps_data(

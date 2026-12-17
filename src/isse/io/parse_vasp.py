@@ -5,8 +5,8 @@ from pathlib import Path
 
 import numpy as np
 
-from isse.constants import mass_from_symbol
-from isse.structures import Atoms
+from ..core.constants import mass_from_symbol
+from ..core.structures import Atoms
 
 logger = getLogger(__name__)
 

@@ -6,14 +6,14 @@ from pathlib import Path
 
 import numpy as np
 
-from .helpers.periodic import wrap_positions
-from .io.parse_gpumddump import parse_gpumd_dump
-from .io.parse_lammps import parse_lammps
-from .io.parse_vasp import parse_poscar
-from .io.write_gpumddump import write_gpumd_dump
-from .io.write_lammps import write_lammps_data, write_lammps_dump
-from .io.write_vasp import write_poscar
-from .structures import Atoms, Trajectory
+from ..helpers.periodic import wrap_positions
+from .parse_gpumddump import parse_gpumd_dump
+from .parse_lammps import parse_lammps
+from .parse_vasp import parse_poscar
+from .write_gpumddump import write_gpumd_dump
+from .write_lammps import write_lammps_data, write_lammps_dump
+from .write_vasp import write_poscar
+from ..core.structures import Atoms, Trajectory
 
 SUPPORTED_FORMATS = {
     "poscar": "single",

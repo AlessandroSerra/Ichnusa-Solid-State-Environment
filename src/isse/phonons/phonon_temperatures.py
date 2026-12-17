@@ -6,12 +6,12 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 
-from .constants import AMU_A2_FS2_TO_EV, KB_EV_K
+from ..core.constants import AMU_A2_FS2_TO_EV, KB_EV_K
 from .phonon_modes import PhononModes
 from .project_velocities import project_velocities
-from .structures import Atoms, Trajectory
+from ..core.structures import Atoms, Trajectory
 
-logger = getLogger(__name__)
+logger = getLogger("isse.phonon_temperatures")
 
 
 def calculate_temperature(

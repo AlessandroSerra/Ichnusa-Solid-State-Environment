@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ..structures import Atoms, Trajectory
+from ..core.structures import Atoms, Trajectory
 
 logger = getLogger(__name__)
 

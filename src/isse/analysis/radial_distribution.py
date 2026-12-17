@@ -7,7 +7,7 @@ from numpy.typing import NDArray
 
 from numba import njit, prange
 
-from .structures import Atoms, Trajectory
+from ..core.structures import Atoms, Trajectory
 
 
 def calculate_rdf(

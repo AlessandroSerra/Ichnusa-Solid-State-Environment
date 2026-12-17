@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ..structures import Atoms, Trajectory
+from ..core.structures import Atoms, Trajectory
 
 
 def write_gpumd_dump(

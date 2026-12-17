@@ -9,7 +9,7 @@ from typing import cast, overload
 import numpy as np
 from numpy.typing import NDArray
 
-from ..structures import Atoms
+from ..core.structures import Atoms
 
 logger = logging.getLogger(__name__)
 

@@ -10,8 +10,8 @@ from typing import Literal
 import numpy as np
 from numpy.typing import NDArray
 
-from .constants import masses_from_symbols
-from .structures import Atoms
+from ..core.constants import masses_from_symbols
+from ..core.structures import Atoms
 
 
 def calculate_msd(

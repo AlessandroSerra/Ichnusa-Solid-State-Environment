@@ -7,7 +7,7 @@ import logging
 import numpy as np
 from numpy.typing import NDArray
 
-from ..structures import Atoms
+from ..core.structures import Atoms
 from .symmetry import find_primitive_cell, get_scaled_positions
 
 logger = logging.getLogger(__name__)

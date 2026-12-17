@@ -6,8 +6,8 @@ import numpy as np
 from numpy.typing import NDArray
 from numba import njit, prange
 
-from .constants import HZ_TO_CM, PS_TO_FS, masses_from_symbols
-from .structures import Trajectory
+from ..core.constants import HZ_TO_CM, PS_TO_FS, masses_from_symbols
+from ..core.structures import Trajectory
 
 TWO_PI = 2.0 * np.pi
 

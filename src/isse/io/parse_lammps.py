@@ -7,8 +7,8 @@ from typing import Sequence
 
 import numpy as np
 
-from ..constants import KCAL_MOL_TO_EV, PS_TO_FS, mass_from_symbol, symbol_from_mass
-from ..structures import Atoms, Trajectory
+from ..core.constants import KCAL_MOL_TO_EV, PS_TO_FS, mass_from_symbol, symbol_from_mass
+from ..core.structures import Atoms, Trajectory
 
 logger = getLogger(__name__)
 

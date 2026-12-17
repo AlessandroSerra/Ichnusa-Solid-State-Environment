@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ..constants import BOHR_TO_ANGSTROM
+from ..core.constants import BOHR_TO_ANGSTROM
 
 
 def read_alamode_evec(
