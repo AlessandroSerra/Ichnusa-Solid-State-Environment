@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from .parse_alamode import read_alamode_evec
-from .parse_gpumddump import parse_gpumd_dump
+from .parse_gpumd import parse_gpumd_dump
 from .parse_lammps import parse_lammps, parse_lammps_data, parse_lammps_dump
 from .parse_vasp import parse_poscar
 from .write_gpumddump import write_gpumd_dump

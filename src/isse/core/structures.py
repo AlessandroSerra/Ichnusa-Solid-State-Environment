@@ -138,9 +138,18 @@ class Atoms:
 
 FrameReader = Callable[[Path, int], Atoms]
 
+BatchFrameReader = Callable[
+    [Path, Sequence[int], int],
+    list[Atoms],
+]
 
-def _same_reader(left: FrameReader, right: FrameReader) -> bool:
-    """Return whether two frame readers can be treated as equivalent."""
+
+def _same_reader(
+    left: FrameReader | BatchFrameReader | None,
+    right: FrameReader | BatchFrameReader | None,
+) -> bool:
+    """Return whether two readers can be treated as equivalent."""
+
     if left is right:
         return True
 
@@ -160,8 +169,8 @@ class Trajectory(Sequence[Atoms]):
 
     Frames are read from disk only when accessed. The trajectory stores byte
     offsets rather than one :class:`Atoms` instance per timestep. Multiple
-    trajectories can be concatenated lazily with ``+`` when they use the same
-    frame reader.
+    trajectories can be concatenated lazily with ``+`` when they use
+    compatible readers.
 
     Parameters
     ----------
@@ -169,9 +178,12 @@ class Trajectory(Sequence[Atoms]):
         Path to the trajectory file.
     offsets : Sequence[int]
         Byte offsets marking the beginning of each frame.
-    reader : Callable[[pathlib.Path, int], Atoms]
-        Function used to read one frame from the trajectory file. The function
-        receives the file path and the byte offset of the frame.
+    reader : FrameReader
+        Function used to read one frame from the trajectory file.
+        Receives the file path and the byte offset of the frame.
+    batch_reader : BatchFrameReader or None, optional
+        Function used to read multiple frames from a trajectory file.
+        Receives the file path, frame offsets and number of threads.
 
     Notes
     -----
@@ -181,6 +193,10 @@ class Trajectory(Sequence[Atoms]):
     The memory required by the trajectory object is proportional to the
     number of stored frame offsets rather than to the total size of the
     trajectory data.
+
+    The :meth:`read_frames` method explicitly materializes all selected
+    frames into memory and supports parallel parsing when a compatible
+    batch reader is available.
 
     Examples
     --------
@@ -194,20 +210,35 @@ class Trajectory(Sequence[Atoms]):
     >>> frame = trajectory[10]
     >>> isinstance(frame, Atoms)
     True
+
+    Read a subset of frames into memory:
+
+    >>> frames = trajectory[10:50].read_frames()
+    >>> len(frames)
+    40
     """
 
-    __slots__ = ("_cumulative", "_offsets", "_paths", "_reader")
+    __slots__ = (
+        "_cumulative",
+        "_offsets",
+        "_paths",
+        "_reader",
+        "_batch_reader",
+    )
 
     def __init__(
         self,
         path: str | Path,
         offsets: Sequence[int],
         reader: FrameReader,
+        *,
+        batch_reader: BatchFrameReader | None = None,
     ) -> None:
         self._init_from_parts(
             paths=(Path(path),),
             offsets=(tuple(offsets),),
             reader=reader,
+            batch_reader=batch_reader,
         )
 
     def _init_from_parts(
@@ -215,14 +246,17 @@ class Trajectory(Sequence[Atoms]):
         paths: Sequence[Path],
         offsets: Sequence[Sequence[int]],
         reader: FrameReader,
+        batch_reader: BatchFrameReader | None = None,
     ) -> None:
         """Initialize from one or more ``(path, offsets)`` sources."""
+
         if len(paths) != len(offsets):
             raise ValueError("paths and offsets must have the same length")
 
         self._paths = tuple(Path(path) for path in paths)
         self._offsets = tuple(tuple(frame_offsets) for frame_offsets in offsets)
         self._reader = reader
+        self._batch_reader = batch_reader
 
         for path in self._paths:
             if not path.is_file():
@@ -235,9 +269,11 @@ class Trajectory(Sequence[Atoms]):
 
         cumulative: list[int] = []
         total = 0
+
         for frame_offsets in self._offsets:
             total += len(frame_offsets)
             cumulative.append(total)
+
         self._cumulative = tuple(cumulative)
 
     @classmethod
@@ -246,10 +282,19 @@ class Trajectory(Sequence[Atoms]):
         paths: Sequence[Path],
         offsets: Sequence[Sequence[int]],
         reader: FrameReader,
+        batch_reader: BatchFrameReader | None = None,
     ) -> Trajectory:
         """Build a trajectory from already known sources."""
+
         trajectory = cls.__new__(cls)
-        trajectory._init_from_parts(paths, offsets, reader)
+
+        trajectory._init_from_parts(
+            paths=paths,
+            offsets=offsets,
+            reader=reader,
+            batch_reader=batch_reader,
+        )
+
         return trajectory
 
     @property
@@ -258,10 +303,12 @@ class Trajectory(Sequence[Atoms]):
 
         Multi-file trajectories have no single path; use :attr:`paths` instead.
         """
+
         if len(self._paths) != 1:
             raise AttributeError(
                 "multi-file trajectories have multiple paths; use paths"
             )
+
         return self._paths[0]
 
     @property
@@ -275,8 +322,10 @@ class Trajectory(Sequence[Atoms]):
 
     def _locate(self, index: int) -> tuple[int, int]:
         """Return the source index and local frame index for ``index``."""
+
         source_index = bisect_right(self._cumulative, index)
         previous_total = self._cumulative[source_index - 1] if source_index > 0 else 0
+
         return source_index, index - previous_total
 
     @overload
@@ -289,12 +338,14 @@ class Trajectory(Sequence[Atoms]):
         self,
         index: int | slice,
     ) -> Atoms | Trajectory:
+
         if isinstance(index, slice):
             paths: list[Path] = []
             offsets: list[list[int]] = []
 
             for frame_index in range(*index.indices(len(self))):
                 source_index, local_index = self._locate(frame_index)
+
                 path = self._paths[source_index]
                 offset = self._offsets[source_index][local_index]
 
@@ -308,6 +359,7 @@ class Trajectory(Sequence[Atoms]):
                 paths=paths,
                 offsets=offsets,
                 reader=self._reader,
+                batch_reader=self._batch_reader,
             )
 
         if index < 0:
@@ -317,6 +369,7 @@ class Trajectory(Sequence[Atoms]):
             raise IndexError("trajectory frame index out of range")
 
         source_index, local_index = self._locate(index)
+
         return self._reader(
             self._paths[source_index],
             self._offsets[source_index][local_index],
@@ -324,12 +377,73 @@ class Trajectory(Sequence[Atoms]):
 
     def __iter__(self) -> Iterator[Atoms]:
         """Iterate lazily over trajectory frames."""
+
         for path, offsets in zip(self._paths, self._offsets, strict=True):
             for offset in offsets:
                 yield self._reader(path, offset)
 
+    def read_frames(self, *, n_threads: int = 1) -> list[Atoms]:
+        """
+        Read all trajectory frames into memory.
+
+        Parameters
+        ----------
+        n_threads : int, default=1
+            Number of threads used for frame parsing. Parallel reading
+            requires a compatible batch reader.
+
+        Returns
+        -------
+        list[Atoms]
+            Atomistic configurations in trajectory order.
+
+        Raises
+        ------
+        ValueError
+            If the number of threads is not positive.
+        NotImplementedError
+            If parallel reading is requested but no batch reader
+            is available.
+
+        Notes
+        -----
+        Unlike lazy iteration, this method materializes all selected
+        frames into memory.
+
+        Multi-file trajectories are processed one file source at a time.
+        Parallelism is applied to frames within each source.
+        """
+
+        if n_threads < 1:
+            raise ValueError("Number of threads must be positive")
+
+        if self._batch_reader is None:
+            if n_threads > 1:
+                raise NotImplementedError(
+                    "Parallel reading is not supported by this trajectory"
+                )
+
+            return list(self)
+
+        frames: list[Atoms] = []
+
+        for path, offsets in zip(self._paths, self._offsets, strict=True):
+            if not offsets:
+                continue
+
+            frames.extend(
+                self._batch_reader(
+                    path,
+                    offsets,
+                    n_threads,
+                )
+            )
+
+        return frames
+
     def __add__(self, other: object) -> Trajectory:
         """Return a lazy concatenation with another trajectory."""
+
         if not isinstance(other, Trajectory):
             return NotImplemented
 
@@ -338,14 +452,21 @@ class Trajectory(Sequence[Atoms]):
                 "can only concatenate trajectories with compatible readers"
             )
 
+        if not _same_reader(self._batch_reader, other._batch_reader):
+            raise ValueError(
+                "can only concatenate trajectories with compatible batch readers"
+            )
+
         return Trajectory._from_parts(
             paths=self._paths + other._paths,
             offsets=self._offsets + other._offsets,
             reader=self._reader,
+            batch_reader=self._batch_reader,
         )
 
     def __radd__(self, other: object) -> Trajectory:
         """Support ``sum([...])`` by treating integer zero as the identity."""
+
         if isinstance(other, int) and other == 0:
             return self
 
@@ -359,6 +480,7 @@ class Trajectory(Sequence[Atoms]):
             return (
                 f"{type(self).__name__}(path={str(self.path)!r}, n_frames={len(self)})"
             )
+
         return (
             f"{type(self).__name__}(n_files={len(self._paths)}, n_frames={len(self)})"
         )

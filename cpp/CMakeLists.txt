@@ -1,0 +1,32 @@
+cmake_minimum_required(VERSION 3.18)
+
+project(ISSE LANGUAGES CXX)
+
+# Third-party dependencies
+set(FASTFLOAT_TEST OFF CACHE BOOL "" FORCE)
+set(FASTFLOAT_BENCHMARKS OFF CACHE BOOL "" FORCE)
+set(FASTFLOAT_INSTALL OFF CACHE BOOL "" FORCE)
+
+add_subdirectory(third_party/fast_float EXCLUDE_FROM_ALL)
+
+add_subdirectory(io/extxyz)
+
+# Python bindings
+find_package(Python 3.11 REQUIRED
+    COMPONENTS Interpreter Development.Module
+)
+
+find_package(nanobind CONFIG REQUIRED)
+
+nanobind_add_module(_cpp NB_STATIC
+    bindings/module.cpp
+    bindings/extxyz.cpp
+)
+
+target_link_libraries(_cpp PRIVATE gpumd_parser)
+
+# Installation
+install(TARGETS _cpp
+    LIBRARY DESTINATION isse
+    RUNTIME DESTINATION isse
+)

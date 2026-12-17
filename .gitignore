@@ -6,3 +6,4 @@ archive/
 trials/
 .venv-test-*/
 dist/
+build/
