@@ -2,6 +2,8 @@ cmake_minimum_required(VERSION 3.18)
 
 project(ISSE LANGUAGES CXX)
 
+option(ISSE_BUILD_BENCHMARKS "Build ISSE benchmarks" OFF)
+
 # Third-party dependencies
 set(FASTFLOAT_TEST OFF CACHE BOOL "" FORCE)
 set(FASTFLOAT_BENCHMARKS OFF CACHE BOOL "" FORCE)
@@ -30,3 +32,10 @@ install(TARGETS _cpp
     LIBRARY DESTINATION isse
     RUNTIME DESTINATION isse
 )
+
+if(ISSE_BUILD_BENCHMARKS)
+  add_executable(benchmark_parser
+    ${CMAKE_CURRENT_SOURCE_DIR}/../benchmarks/benchmark_parser.cpp
+  )
+  target_link_libraries(benchmark_parser PRIVATE gpumd_parser)
+endif()

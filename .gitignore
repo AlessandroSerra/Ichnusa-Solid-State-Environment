@@ -7,3 +7,7 @@ trials/
 .venv-test-*/
 dist/
 build/
+/benchmarks/benchmark_parser
+/benchmarks/*.o
+/benchmarks/*.xyz
+/benchmarks/results/

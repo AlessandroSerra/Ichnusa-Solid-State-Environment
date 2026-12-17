@@ -387,6 +387,22 @@ for image conventions, completeness checks and phase limitations.
 Public workflows, including `PhononModes`, `project_velocities`,
 `project_displacements`, and `calculate_temperature`, are also available from the top-level `isse` package.
 
+Python sources under `src/isse` are grouped by domain:
+
+- `core/` contains atomistic data structures, constants, and unit conversions.
+- `analysis/` contains trajectory observables such as MSD, RDF, and spectral analysis.
+- `phonons/` contains phonon modes, projections, and mode temperatures.
+- `io/` contains format readers, writers, and conversion. The Extended XYZ backends
+  live in `io/extxyz/`.
+- `helpers/` contains geometry, symmetry, and projection utilities.
+
+The native Extended XYZ parser lives in `cpp/io/extxyz/`.
+Nanobind registration lives in `cpp/bindings/` and exposes the `isse._cpp`
+extension. The Python and C++ benchmark drivers live in `benchmarks/`.
+Configure CMake from `cpp/` with `-DISSE_BUILD_BENCHMARKS=ON` to build the
+`benchmark_parser` target. Use a fresh build directory if the previous one was
+configured with the old CMake source path.
+
 Recommended checks while developing:
 
 ```bash
