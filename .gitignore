@@ -7,6 +7,8 @@ trials/
 .venv-test-*/
 dist/
 build/
+/AGENTS.*
+/ISSE_CONTEXT.md
 /benchmarks/benchmark_parser
 /benchmarks/*.o
 /benchmarks/*.xyz
