@@ -3,7 +3,7 @@
 from itertools import product
 
 import numpy as np
-from numpy.typing import ArrayLike, NDArray
+from numpy.typing import NDArray
 
 
 # Each move adds earlier basis vectors to the row being shortened.
@@ -19,7 +19,7 @@ _RELATIVE_TOLERANCE = 10 * np.finfo(np.float64).eps
 
 
 def minkowski_reduce(
-    cell: ArrayLike,
+    cell: NDArray[np.float64],
 ) -> tuple[NDArray[np.float64], NDArray[np.int64]]:
     """Reduce a finite, numerically full-rank 3D lattice basis.
 
