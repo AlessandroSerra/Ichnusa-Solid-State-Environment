@@ -16,4 +16,9 @@ void pairwise_distances(std::span<const double> positions,
                         std::span<const double, 9> reduced_cell_inv,
                         bool is_orthorhombic, std::span<double> distances);
 
+void pairwise_displacements(std::span<const double> positions,
+                            std::span<const double, 9> reduced_cell,
+                            std::span<const double, 9> reduced_cell_inv,
+                            bool is_orthorhombic,
+                            std::span<double> displacements);
 } // namespace isse::geometry

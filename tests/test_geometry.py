@@ -1,10 +1,9 @@
 import numpy as np
 import pytest
 
-
+from isse._cpp import minimum_image_displacement
 from isse.helpers.geometry import (
     _is_orthorhombic,
-    _mic_kernel,
     displacements_mic,
     dist_mic,
 )
@@ -40,8 +39,12 @@ def test_orthorhombic_shortcut_matches_neighbor_search_for_rotated_cell():
     displacement = np.array([0.8, -0.3, 0.6]) @ reduced
 
     assert _is_orthorhombic(reduced)
-    fast = _mic_kernel(displacement, reduced, reduced_inv, is_orthorhombic=True)
-    general = _mic_kernel(displacement, reduced, reduced_inv, is_orthorhombic=False)
+    fast = minimum_image_displacement(
+        displacement, reduced, reduced_inv, is_orthorhombic=True
+    )
+    general = minimum_image_displacement(
+        displacement, reduced, reduced_inv, is_orthorhombic=False
+    )
     np.testing.assert_allclose(np.linalg.norm(fast), np.linalg.norm(general))
 
 

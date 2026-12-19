@@ -71,20 +71,20 @@ negative for the reverse pair.
 
 ## Python and C++ boundary
 
-The [nanobind module](../cpp/bindings/mic_kernel.cpp) exposes two operations.
-`pairwise_mic_distances` computes the complete scalar distance matrix in
-a single call. `minimum_image_displacement` returns one three-component
-vector. The batch function calls the
-[same C++ vector kernel](../cpp/helpers/mic_kernel.cpp) internally.
-`displacements_mic` still loops over pairs in Python and can call the
-single-pair binding for each pair.
+Both Python entry points make one [nanobind call](../cpp/bindings/mic_kernel.cpp)
+per matrix. `dist_mic` calls `pairwise_mic_distances` for the scalar matrix,
+and `displacements_mic` calls `pairwise_mic_displacements` for the vector array.
+Both pair loops run in C++ and call the
+[same vector kernel](../cpp/helpers/mic_kernel.cpp) directly.
+The `minimum_image_displacement` binding exposes that kernel for a single
+displacement.
 
 Python prepares the reduced cell and its inverse in either case. The C++
 kernel operates on fixed-size vectors and matrices using the standard library
 and has no direct BLAS, LAPACK, or Accelerate dependency. The low-level
 bindings validate the expected shapes, dtype, contiguity, and alignment.
 
-Importing `isse.helpers.geometry` requires both native MIC bindings. If the
+Importing `isse.helpers.geometry` requires both native batch bindings. If the
 extension or either binding is unavailable, the import fails with the original
 import error.
 
@@ -109,8 +109,8 @@ does not satisfy those requirements. A construction-time dtype guarantee in
 
 ## Local benchmark
 
-The figures below compare the native kernel called once per pair with the
-native batch called once per matrix. Both paths include cell preparation and
+The figures below compare the previous per-pair path for `dist_mic` with its
+current native batch. Both paths include cell preparation and
 matrix allocation. The benchmark used synthetic positions, one warm-up per
 variant, and seven timed calls in randomized order on macOS arm64 with Python
 3.14.10 and NumPy 2.4.6.

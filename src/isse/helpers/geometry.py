@@ -3,8 +3,7 @@
 import numpy as np
 from numpy.typing import NDArray
 
-from .._cpp import minimum_image_displacement as _mic_kernel
-from .._cpp import pairwise_mic_distances as _dist_mic_batch
+from .._cpp import pairwise_mic_distances, pairwise_mic_displacements
 from .minkowski_reduce import minkowski_reduce
 
 _ORTHOGONALITY_TOLERANCE = 10 * np.finfo(np.float64).eps
@@ -68,7 +67,7 @@ def dist_mic(
 
     is_orthorhombic = _is_orthorhombic(reduced_cell)
 
-    distances = _dist_mic_batch(
+    distances = pairwise_mic_distances(
         np.require(positions, requirements=("C", "A")),
         reduced_cell,
         reduced_cell_inv,
@@ -129,26 +128,12 @@ def displacements_mic(
 
     is_orthorhombic = _is_orthorhombic(reduced_cell)
 
-    n_particles = len(positions)
-
-    displacements = np.zeros(
-        (n_particles, n_particles, 3),
-        dtype=np.float64,
+    displacements = pairwise_mic_displacements(
+        np.require(positions, requirements=("C", "A")),
+        reduced_cell,
+        reduced_cell_inv,
+        is_orthorhombic=is_orthorhombic,
     )
-
-    for i in range(n_particles):
-        for j in range(i + 1, n_particles):
-            delta_cart = positions[i] - positions[j]
-
-            displacement = _mic_kernel(
-                delta_cart,
-                reduced_cell,
-                reduced_cell_inv,
-                is_orthorhombic=is_orthorhombic,
-            )
-
-            displacements[i, j] = displacement
-            displacements[j, i] = -displacement
 
     if return_reduced_cell:
         return displacements, reduced_cell

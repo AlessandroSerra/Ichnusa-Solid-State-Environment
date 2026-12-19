@@ -97,11 +97,36 @@ void pairwise_distances(std::span<const double> positions,
       }
       const auto image = minimum_image_displacement(
           delta, reduced_cell, reduced_cell_inv, is_orthorhombic);
-      const double distance = std::sqrt(image[0] * image[0] +
-                                        image[1] * image[1] +
-                                        image[2] * image[2]);
+      const double distance = std::sqrt(
+          image[0] * image[0] + image[1] * image[1] + image[2] * image[2]);
       distances[i * n + j] = distance;
       distances[j * n + i] = distance;
+    }
+  }
+}
+
+void pairwise_displacements(std::span<const double> positions,
+                            std::span<const double, 9> reduced_cell,
+                            std::span<const double, 9> reduced_cell_inv,
+                            bool is_orthorhombic,
+                            std::span<double> displacements) {
+
+  const std::size_t n = positions.size() / 3;
+  for (std::size_t i = 0; i < n; ++i) {
+    for (std::size_t k = 0; k < 3; ++k) {
+      displacements[3 * (i * n + i) + k] = 0.0;
+    }
+    for (std::size_t j = i + 1; j < n; ++j) {
+      std::array<double, 3> delta{};
+      for (std::size_t k = 0; k < 3; ++k) {
+        delta[k] = positions[3 * i + k] - positions[3 * j + k];
+      }
+      const auto image = minimum_image_displacement(
+          delta, reduced_cell, reduced_cell_inv, is_orthorhombic);
+      for (std::size_t k = 0; k < 3; ++k) {
+        displacements[3 * (i * n + j) + k] = image[k];
+        displacements[3 * (j * n + i) + k] = -image[k];
+      }
     }
   }
 }

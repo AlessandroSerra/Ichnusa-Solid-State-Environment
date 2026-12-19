@@ -31,6 +31,25 @@ def reference_counts(positions, cells, cutoff, nbins, species_ids, pair_index, n
 
 
 class RDFTests(unittest.TestCase):
+    def test_hexagonal_cell_counts_nearest_periodic_image(self):
+        sqrt_three = np.sqrt(3.0)
+        cell = np.array([[1.0, 0.0, 0.0], [-0.5, sqrt_three / 2, 0.0], [0.0, 0.0, 2.0]])
+        displacement = 0.49 * cell[0] - 0.48 * cell[1]
+        atoms = Atoms(
+            symbols=["Si", "Si"],
+            cell=cell,
+            positions=np.array([[0.0, 0.0, 0.0], displacement]),
+        )
+
+        result = calculate_rdf(atoms, r_max=0.5, n_bins=5)
+
+        # The nearest image is displacement - cell[0], at about 0.496 Å.
+        # The pair contributes two counts in the last shell, and the ideal
+        # ordered count there is twice the shell-to-cell volume ratio.
+        shell_volume = (4 * np.pi / 3) * (0.5**3 - 0.4**3)
+        expected = np.array([0.0, 0.0, 0.0, 0.0, sqrt_three / shell_volume])
+        assert_allclose(result["g_r"], expected)
+
     def test_counts_against_independent_reference(self):
         rng = np.random.default_rng(42)
         cells = np.array([np.diag([8., 9., 10.]),
