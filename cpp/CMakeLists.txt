@@ -12,6 +12,7 @@ set(FASTFLOAT_INSTALL OFF CACHE BOOL "" FORCE)
 add_subdirectory(third_party/fast_float EXCLUDE_FROM_ALL)
 
 add_subdirectory(io/extxyz)
+add_subdirectory(helpers)
 
 # Python bindings
 find_package(Python 3.11 REQUIRED
@@ -23,9 +24,11 @@ find_package(nanobind CONFIG REQUIRED)
 nanobind_add_module(_cpp NB_STATIC
     bindings/module.cpp
     bindings/extxyz.cpp
+    bindings/mic_kernel.cpp
 )
 
 target_link_libraries(_cpp PRIVATE gpumd_parser)
+target_link_libraries(_cpp PRIVATE mic_kernel)
 
 # Installation
 install(TARGETS _cpp
