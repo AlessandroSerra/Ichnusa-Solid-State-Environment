@@ -84,12 +84,9 @@ kernel operates on fixed-size vectors and matrices using the standard library
 and has no direct BLAS, LAPACK, or Accelerate dependency. The low-level
 bindings validate the expected shapes, dtype, contiguity, and alignment.
 
-For `dist_mic`, the current Python dispatch selects the batch when the binding
-is available and positions have dtype `float64`. The remaining path keeps the
-Python loop, with the single-pair binding where applicable and the Python
-kernel as a fallback. The two bindings are registered together in the current
-build. The separate imports also accommodate an older extension that exposes
-only the single-pair binding.
+Importing `isse.helpers.geometry` requires both native MIC bindings. If the
+extension or either binding is unavailable, the import fails with the original
+import error.
 
 ### Position dtype and layout
 
@@ -99,8 +96,9 @@ normalization is a proposed change. To make `float64` a construction-time
 guarantee, normalize `positions` in `Atoms.__post_init__` with
 `np.asarray(self.positions, dtype=np.float64)`. This reuses a plain NumPy array
 already in the requested dtype and converts other compatible inputs.
-The guarantee would apply at construction. Direct callers of the geometry API
-supply their own arrays.
+The guarantee would apply at construction. Both geometry entry points require
+`float64` for positions and cell and raise `TypeError` for other dtypes.
+Direct callers supply arrays that satisfy this contract.
 
 Dtype, memory layout, and alignment are separate properties. For example, a
 strided view can still have shape `(N, 3)` and dtype `float64`. The batch

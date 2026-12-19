@@ -1,8 +1,11 @@
 import numpy as np
+import pytest
+
 
 from isse.helpers.geometry import (
     _is_orthorhombic,
     _mic_kernel,
+    displacements_mic,
     dist_mic,
 )
 from isse.helpers.minkowski_reduce import minkowski_reduce
@@ -49,3 +52,25 @@ def test_dist_mic_accepts_strided_and_empty_positions():
 
     np.testing.assert_allclose(dist_mic(positions, cell), [[0, 1], [1, 0]])
     assert dist_mic(positions[:0], cell).shape == (0, 0)
+
+
+def test_displacements_mic_in_anisotropic_cell():
+    cell = np.array([[1., 0, 0], [4, 1e9, 0], [0, 0, 1e9]])
+    positions = np.array([0.4 * cell[1], np.zeros(3)])
+
+    vectors = displacements_mic(positions, cell)
+
+    np.testing.assert_allclose(vectors[0, 1], [-0.4, 4e8, 0], rtol=0, atol=1e-12)
+    np.testing.assert_array_equal(vectors, -vectors.swapaxes(0, 1))
+    np.testing.assert_allclose(np.linalg.norm(vectors, axis=-1), dist_mic(positions, cell))
+
+
+@pytest.mark.parametrize("function", [dist_mic, displacements_mic])
+def test_mic_rejects_non_float64_inputs(function):
+    positions = np.zeros((2, 3))
+    cell = np.eye(3)
+
+    with pytest.raises(TypeError, match="float64"):
+        function(positions.astype(np.float32), cell)
+    with pytest.raises(TypeError, match="float64"):
+        function(positions, cell.astype(np.float32))
