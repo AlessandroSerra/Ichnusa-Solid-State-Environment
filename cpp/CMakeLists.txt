@@ -20,15 +20,19 @@ find_package(Python 3.11 REQUIRED
 )
 
 find_package(nanobind CONFIG REQUIRED)
+find_package(Threads REQUIRED)
 
 nanobind_add_module(_cpp NB_STATIC
     bindings/module.cpp
     bindings/extxyz.cpp
     bindings/mic_kernel.cpp
+    bindings/compute_rdf.cpp
+    analysis/compute_rdf.cpp
 )
 
 target_link_libraries(_cpp PRIVATE gpumd_parser)
 target_link_libraries(_cpp PRIVATE mic_kernel)
+target_link_libraries(_cpp PRIVATE Threads::Threads)
 
 # Installation
 install(TARGETS _cpp

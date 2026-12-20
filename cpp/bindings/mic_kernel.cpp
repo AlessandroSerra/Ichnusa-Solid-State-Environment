@@ -1,51 +1,27 @@
 #include <array>
-#include <cstdint>
 #include <limits>
 #include <memory>
 #include <span>
 #include <stdexcept>
-
-#include <nanobind/ndarray.h>
+#include <utility>
 
 #include "../helpers/mic_kernel.hpp"
 #include "mic_kernel.hpp"
+#include "numpy_bindings.hpp"
 
 namespace nb = nanobind;
 namespace geometry = isse::geometry;
 
 namespace {
 
-using VectorInput = nb::ndarray<nb::numpy, const double, nb::shape<3>,
-                                nb::device::cpu, nb::c_contig>;
-
-using CellInput = nb::ndarray<nb::numpy, const double, nb::shape<3, 3>,
-                              nb::device::cpu, nb::c_contig>;
-
-using VectorOutput =
-    nb::ndarray<nb::numpy, double, nb::shape<3>, nb::device::cpu, nb::c_contig>;
-
-using PositionsInput = nb::ndarray<nb::numpy, const double, nb::shape<-1, 3>,
-                                   nb::device::cpu, nb::c_contig>;
-using DistancesOutput =
-    nb::ndarray<nb::numpy, double, nb::ndim<2>, nb::device::cpu, nb::c_contig>;
-
-using DisplacementsOutput =
-    nb::ndarray<nb::numpy, double, nb::ndim<3>, nb::device::cpu, nb::c_contig>;
-
-template <typename Array>
-Array require_numpy_input(nb::handle value, nb::handle ndarray_type) {
-  Array array;
-  if (!PyObject_TypeCheck(
-          value.ptr(), reinterpret_cast<PyTypeObject *>(ndarray_type.ptr())) ||
-      !nb::try_cast(value, array, false)) {
-    throw nb::type_error(
-        "Expected a C-contiguous float64 NumPy array with the required shape");
-  }
-  if (reinterpret_cast<std::uintptr_t>(array.data()) % alignof(double) != 0) {
-    throw nb::type_error("Expected a NumPy array aligned for float64 access");
-  }
-  return array;
-}
+using isse::bindings::utils::CellInput;
+using isse::bindings::utils::DisplacementsOutput;
+using isse::bindings::utils::make_buffer_owner;
+using isse::bindings::utils::MatrixOutput;
+using isse::bindings::utils::PositionsInput;
+using isse::bindings::utils::require_numpy_input;
+using isse::bindings::utils::VectorInput;
+using isse::bindings::utils::VectorOutput;
 
 VectorOutput numpy_to_buffer(const VectorInput &vector, const CellInput &cell,
                              const CellInput &cell_inv,
@@ -58,17 +34,15 @@ VectorOutput numpy_to_buffer(const VectorInput &vector, const CellInput &cell,
   auto output = std::make_unique<std::array<double, 3>>(
       geometry::minimum_image_displacement(vector_view, cell_view,
                                            cell_inv_view, is_orthorhombic));
-  nb::capsule owner(output.get(), [](void *ptr) noexcept {
-    delete static_cast<std::array<double, 3> *>(ptr);
-  });
-  auto *buffer = output.release();
-  return VectorOutput(buffer->data(), {3}, owner);
+  auto *data = output->data();
+  auto owner = make_buffer_owner(std::move(output));
+  return VectorOutput(data, {3}, owner);
 }
 
-DistancesOutput pairwise_distances(const PositionsInput &positions,
-                                   const CellInput &cell,
-                                   const CellInput &cell_inv,
-                                   bool is_orthorhombic) {
+MatrixOutput pairwise_distances(const PositionsInput &positions,
+                                const CellInput &cell,
+                                const CellInput &cell_inv,
+                                bool is_orthorhombic) {
   const std::size_t n = positions.shape(0);
   constexpr auto max_elements =
       std::numeric_limits<std::size_t>::max() / sizeof(double);
@@ -81,10 +55,9 @@ DistancesOutput pairwise_distances(const PositionsInput &positions,
       std::span<const double, 9>{cell.data(), 9},
       std::span<const double, 9>{cell_inv.data(), 9}, is_orthorhombic,
       std::span<double>{output.get(), n * n});
-  nb::capsule owner(output.get(), [](void *ptr) noexcept {
-    delete[] static_cast<double *>(ptr);
-  });
-  return DistancesOutput(output.release(), {n, n}, owner);
+  auto *data = output.get();
+  auto owner = make_buffer_owner(std::move(output));
+  return MatrixOutput(data, {n, n}, owner);
 }
 
 DisplacementsOutput pairwise_displacements(const PositionsInput &positions,
@@ -103,10 +76,9 @@ DisplacementsOutput pairwise_displacements(const PositionsInput &positions,
       std::span<const double, 9>{cell.data(), 9},
       std::span<const double, 9>{cell_inv.data(), 9}, is_orthorhombic,
       std::span<double>{output.get(), n * n * 3});
-  nb::capsule owner(output.get(), [](void *ptr) noexcept {
-    delete[] static_cast<double *>(ptr);
-  });
-  return DisplacementsOutput(output.release(), {n, n, 3}, owner);
+  auto *data = output.get();
+  auto owner = make_buffer_owner(std::move(output));
+  return DisplacementsOutput(data, {n, n, 3}, owner);
 }
 
 } // namespace

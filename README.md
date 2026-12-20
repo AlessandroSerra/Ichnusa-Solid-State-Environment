@@ -14,7 +14,7 @@ The project provides lightweight atomistic data structures, lazy trajectory I/O,
 - Explicit unit handling for LAMMPS `metal` and `real` unit styles.
 - Dependency-light conversion utilities without ASE.
 - Phonon velocity/displacement projection and modal temperatures from legacy ALAMODE files, NumPy arrays, or the ALAMODE 2.0 Python API; optional complex modal velocities and normal coordinates.
-- Radial distribution function calculation using Numba.
+- Radial distribution function calculation using the C++ backend.
 - Mean squared displacement, velocity autocorrelation, and vibrational density of states utilities.
 - Periodic-boundary utilities for wrapping, unwrapping, and minimum-image distances.
 
@@ -40,7 +40,7 @@ Runtime dependencies are:
 - `spglib`
 - `numba`
 
-Numba is required at runtime for the projection, RDF, and Filon implementations.
+Numba is required at runtime for the projection and Filon implementations.
 Normal-mode projection uses Numba exclusively; there is no NumPy fallback or
 backend-selection argument.
 
@@ -261,15 +261,12 @@ cartesian_position = fractional_position @ cell
 ```python
 from isse.radial_distribution import calculate_rdf
 
-rdf = calculate_rdf(trajectory, r_max=8.0, n_bins=400)
+rdf = calculate_rdf(trajectory, r_max=8.0, n_bins=400, n_threads=4)
 print(rdf["r"])       # shape (n_bins,)
 print(rdf["g_r"])     # shape (n_frames, n_bins)
-
-partial_rdf = calculate_rdf(trajectory, r_max=8.0, n_bins=400, partial=True)
-print(partial_rdf["partial_g_r"][("O", "Si")])  # shape (n_frames, n_bins)
 ```
 
-The RDF implementation assumes periodic boundary conditions and returns one RDF per frame for trajectory inputs. Passing a single `Atoms` object returns one-dimensional arrays for that single configuration. RDF histograms are computed with Numba, parallelized over frames.
+`calculate_rdf` requires the C++ extension and computes the total RDF for a fixed periodic cell with at least two atoms. The kernel uses minimum-image distances in a Minkowski-reduced cell and caps the cutoff at half the shortest nonzero lattice translation. The returned `r` gives the bin centers for the effective cutoff. The calculation reads trajectory frames in batches and can parallelize them with `n_threads`. Passing a single `Atoms` object returns a one-dimensional `g_r` array.
 
 ## Mean squared displacement
 

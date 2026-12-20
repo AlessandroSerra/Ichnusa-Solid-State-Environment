@@ -5,8 +5,6 @@ from collections.abc import Iterator, Sequence
 import numpy as np
 from numpy.typing import NDArray
 
-from numba import njit, prange
-
 from ..core.structures import Atoms, Trajectory
 
 
@@ -17,40 +15,40 @@ def calculate_rdf(
     batch_size: int = 100,
     partial: bool = False,
     species_pairs: Sequence[tuple[str, str]] | None = None,
-) -> dict[str, NDArray[np.float64] | dict[tuple[str, str], NDArray[np.float64]]]:
+    *,
+    n_threads: int = 1,
+) -> dict[str, NDArray[np.float64]]:
     """
-    Calculate total and, optionally, partial radial distribution functions.
+    Calculate the total radial distribution function using the C++ extension.
 
     Parameters
     ----------
     trajectory : Trajectory or Atoms
-        Lazy trajectory yielding one ``Atoms`` object per frame, or a single
-        ``Atoms`` configuration.
+        Lazy trajectory with a fixed cell, or a single configuration.
+        Each configuration must contain at least two atoms.
     r_max : float
-        Maximum distance included in the RDF histogram.
+        Requested cutoff. The kernel caps it at half the shortest nonzero
+        lattice translation.
     n_bins : int
-        Number of bins for the RDF histogram.
+        Number of radial bins.
     batch_size : int, optional
         Maximum number of trajectory frames processed in each batch.
     partial : bool, optional
-        If ``True``, calculate one partial RDF for each species pair.
+        Reserved for partial RDFs. Passing True raises ValueError.
     species_pairs : sequence of tuple[str, str], optional
-        Species pairs for which partial RDFs are calculated. If provided,
-        partial RDFs are enabled even when ``partial`` is ``False``. Pair order
-        is ignored, so ``("Si", "O")`` and ``("O", "Si")`` are equivalent.
+        Reserved for partial RDFs. Passing species pairs raises ValueError.
+    n_threads : int, optional
+        Number of C++ workers requested, defaulting to one.
 
     Returns
     -------
     dict
-        Dictionary containing:
-
-        - ``"r"``: bin centers, shape ``(nbins,)``;
-        - ``"g_r"``: total RDF, shape ``(nbins,)`` for ``Atoms`` input or
-          ``(nframes, nbins)`` for ``Trajectory`` input;
-        - ``"partial_g_r"``: optional partial RDFs keyed by species pair.
+        Bin centers in ``"r"`` and the total RDF in ``"g_r"``. The shape of
+        ``"g_r"`` is ``(n_bins,)`` for a single configuration or
+        ``(n_frames, n_bins)`` for a trajectory.
     """
-    if r_max <= 0.0:
-        raise ValueError(f"r_max must be positive, found {r_max}.")
+    if not np.isfinite(r_max) or r_max <= 0.0:
+        raise ValueError(f"r_max must be finite and positive, found {r_max}.")
 
     if batch_size <= 0:
         raise ValueError(f"batch_size must be positive, found {batch_size}.")
@@ -58,110 +56,57 @@ def calculate_rdf(
     if n_bins < 1:
         raise ValueError(f"n_bins must be positive, found {n_bins}.")
 
-    dr = r_max / n_bins
+    if partial or species_pairs is not None:
+        raise ValueError("The C++ RDF kernel supports only total RDFs.")
 
-    is_single_frame = isinstance(trajectory, Atoms)
-    count_batches: list[NDArray[np.float64]] = []
-    partial_count_batches: list[NDArray[np.float64]] = []
-    pair_keys: list[tuple[str, str]] = []
-    pair_index: NDArray[np.int64] | None = None
-    species_ids: NDArray[np.int64] | None = None
-    species_counts: dict[str, int] = {}
-    volumes: list[float] = []
-    nframes = 0
-    natoms: int | None = None
-    reference_symbols: tuple[str, ...] | None = None
-    compute_partial = partial or species_pairs is not None
+    try:
+        from .._cpp import compute_rdf
+    except ImportError as exc:
+        raise ImportError("calculate_rdf requires the ISSE C++ RDF extension.") from exc
 
-    for positions, cells, symbols in _iter_position_batches(
-        trajectory,
-        batch_size=batch_size,
-    ):
-        if natoms is None:
-            natoms = positions.shape[1]
-        elif positions.shape[1] != natoms:
-            raise ValueError(
-                "All trajectory frames must contain the same number of atoms: "
-                f"expected {natoms}, found {positions.shape[1]}."
-            )
+    from ..helpers.geometry import _is_orthorhombic
+    from ..helpers.minkowski_reduce import minkowski_reduce
 
-        if reference_symbols is None:
-            reference_symbols = symbols
-        elif symbols != reference_symbols:
-            raise ValueError("All trajectory frames must contain the same symbols.")
+    rdf_batches: list[NDArray[np.float64]] = []
+    reference_cell = None
+    bin_centers = None
 
-        if compute_partial and species_ids is None:
-            species_ids, species_counts, pair_keys, pair_index = _prepare_partial_rdf(
-                symbols,
-                species_pairs,
-            )
+    for positions, cells in _iter_position_batches(trajectory, batch_size):
+        if reference_cell is None:
+            reference_cell = cells[0].copy()
+            reduced_cell, _ = minkowski_reduce(reference_cell)
+            reduced_cell_inv = np.ascontiguousarray(np.linalg.inv(reduced_cell))
+            is_orthorhombic = _is_orthorhombic(reduced_cell)
+        if not np.all(cells == reference_cell):
+            raise ValueError("The C++ RDF kernel requires a fixed cell.")
 
-        inverse_cells = np.linalg.inv(cells)
-        batch_counts, batch_partial_counts = _histogram_rdf_numba(
+        bin_centers, batch_rdf = compute_rdf(
             positions,
-            cells,
-            inverse_cells,
+            reduced_cell,
+            reduced_cell_inv,
+            is_orthorhombic,
             r_max,
-            dr,
             n_bins,
-            species_ids,
-            pair_index,
-            len(pair_keys),
+            n_threads,
         )
-        count_batches.append(batch_counts)
-        if compute_partial:
-            partial_count_batches.append(batch_partial_counts)
-        volumes.extend(np.abs(np.linalg.det(cells)).tolist())
-        nframes += positions.shape[0]
+        rdf_batches.append(batch_rdf)
 
-    if natoms is None or nframes == 0:
+    if bin_centers is None:
         raise ValueError("No trajectory frames were read.")
 
-    counts = np.concatenate(count_batches, axis=0)
-    volumes_array = np.asarray(volumes, dtype=np.float64)
-
-    r, g_r = _normalize_rdf(
-        counts=counts,
-        natoms=natoms,
-        volumes=volumes_array,
-        dr=dr,
+    g_r = (
+        rdf_batches[0] if len(rdf_batches) == 1 else np.concatenate(rdf_batches, axis=0)
     )
-
-    if is_single_frame:
+    if isinstance(trajectory, Atoms):
         g_r = g_r[0]
 
-    results: dict[
-        str,
-        NDArray[np.float64] | dict[tuple[str, str], NDArray[np.float64]],
-    ] = {
-        "r": r,
-        "g_r": g_r,
-    }
-
-    if compute_partial:
-        if not partial_count_batches:
-            raise ValueError("No partial RDF species pairs were available.")
-        partial_counts = np.concatenate(partial_count_batches, axis=0)
-        partial_g_r = _normalize_partial_rdf(
-            counts=partial_counts,
-            pair_keys=pair_keys,
-            species_counts=species_counts,
-            volumes=volumes_array,
-            dr=dr,
-        )
-        if is_single_frame:
-            partial_g_r = partial_g_r[0]
-        results["partial_g_r"] = {
-            pair: partial_g_r[..., ipair, :] for ipair, pair in enumerate(pair_keys)
-        }
-
-    return results
+    return {"r": bin_centers, "g_r": g_r}
 
 
 def _iter_position_batches(
     trajectory: Trajectory | Atoms,
     batch_size: int,
-) -> Iterator[tuple[NDArray[np.float64], NDArray[np.float64], tuple[str, ...]]]:
+) -> Iterator[tuple[NDArray[np.float64], NDArray[np.float64]]]:
     """
     Yield batches of positions and cells from a trajectory or single frame.
 
@@ -182,7 +127,7 @@ def _iter_position_batches(
         positions = atoms.positions
         cell = atoms.cell
 
-        if positions.shape[-1] != 3 or positions.ndim != 2:
+        if positions.ndim != 2 or positions.shape[1] != 3:
             raise ValueError(
                 f"Frame {iframe} positions must have shape (n_atoms, 3), "
                 f"found {positions.shape}."
@@ -209,222 +154,15 @@ def _iter_position_batches(
         cell_batch.append(cell)
 
         if len(position_batch) == batch_size:
-            if symbols is None:
-                raise RuntimeError(
-                    "Position batch is not empty but symbols are missing."
-                )
             yield (
                 np.ascontiguousarray(position_batch, dtype=np.float64),
                 np.ascontiguousarray(cell_batch, dtype=np.float64),
-                symbols,
             )
             position_batch.clear()
             cell_batch.clear()
 
     if position_batch:
-        if symbols is None:
-            raise RuntimeError("Position batch is not empty but symbols are missing.")
         yield (
             np.ascontiguousarray(position_batch, dtype=np.float64),
             np.ascontiguousarray(cell_batch, dtype=np.float64),
-            symbols,
         )
-
-
-def _prepare_partial_rdf(
-    symbols: tuple[str, ...],
-    species_pairs: Sequence[tuple[str, str]] | None,
-) -> tuple[NDArray[np.int64], dict[str, int], list[tuple[str, str]], NDArray[np.int64]]:
-    """Prepare species ids and pair lookup tables for partial RDFs."""
-    species = sorted(set(symbols))
-    species_to_id = {symbol: ispecies for ispecies, symbol in enumerate(species)}
-    species_counts = {symbol: symbols.count(symbol) for symbol in species}
-    species_ids = np.asarray(
-        [species_to_id[symbol] for symbol in symbols],
-        dtype=np.int64,
-    )
-
-    if species_pairs is None:
-        pair_keys = [
-            (species[i], species[j])
-            for i in range(len(species))
-            for j in range(i, len(species))
-        ]
-    else:
-        pair_keys = []
-        seen: set[tuple[str, str]] = set()
-        for pair in species_pairs:
-            if len(pair) != 2:
-                raise ValueError(f"Invalid species pair {pair!r}.")
-            first, second = pair
-            if first not in species_to_id or second not in species_to_id:
-                raise ValueError(
-                    f"Species pair {pair!r} is not present in the trajectory. "
-                    f"Available species are {species}."
-                )
-            if species_to_id[first] <= species_to_id[second]:
-                key = (first, second)
-            else:
-                key = (second, first)
-            if key not in seen:
-                seen.add(key)
-                pair_keys.append(key)
-
-    pair_index = -np.ones((len(species), len(species)), dtype=np.int64)
-    for ipair, (first, second) in enumerate(pair_keys):
-        i = species_to_id[first]
-        j = species_to_id[second]
-        pair_index[i, j] = ipair
-        pair_index[j, i] = ipair
-
-    return species_ids, species_counts, pair_keys, pair_index
-
-
-@njit(cache=True, parallel=True)
-def _histogram_rdf_numba(
-    positions: NDArray[np.float64],
-    cells: NDArray[np.float64],
-    inverse_cells: NDArray[np.float64],
-    r_max: float,
-    dr: float,
-    nbins: int,
-    species_ids: NDArray[np.int64] | None = None,
-    pair_index: NDArray[np.int64] | None = None,
-    npairs: int = 0,
-) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """
-    Accumulate total and optional partial counts in one pass over pairs.
-
-    Each pair ``i < j`` contributes ``2`` counts because atom ``i`` sees
-    atom ``j`` and atom ``j`` sees atom ``i``. Distances are reused for
-    partial counts. Each frame owns its histograms, avoiding shared writes.
-    Without partials, their count array has shape ``(nframes, 0, nbins)``.
-    """
-    nframes, natoms, _ = positions.shape
-    counts_by_frame = np.zeros((nframes, nbins), dtype=np.float64)
-
-    partial_counts = np.zeros((nframes, npairs, nbins), dtype=np.float64)
-
-    for iframe in prange(nframes):
-        cell = cells[iframe]
-        inverse_cell = inverse_cells[iframe]
-        frame_counts = counts_by_frame[iframe]
-
-        for iatom in range(natoms - 1):
-            xi = positions[iframe, iatom, 0]
-            yi = positions[iframe, iatom, 1]
-            zi = positions[iframe, iatom, 2]
-
-            for jatom in range(iatom + 1, natoms):
-                dx = positions[iframe, jatom, 0] - xi
-                dy = positions[iframe, jatom, 1] - yi
-                dz = positions[iframe, jatom, 2] - zi
-
-                sx = (
-                    dx * inverse_cell[0, 0]
-                    + dy * inverse_cell[1, 0]
-                    + dz * inverse_cell[2, 0]
-                )
-                sy = (
-                    dx * inverse_cell[0, 1]
-                    + dy * inverse_cell[1, 1]
-                    + dz * inverse_cell[2, 1]
-                )
-                sz = (
-                    dx * inverse_cell[0, 2]
-                    + dy * inverse_cell[1, 2]
-                    + dz * inverse_cell[2, 2]
-                )
-
-                sx -= np.rint(sx)
-                sy -= np.rint(sy)
-                sz -= np.rint(sz)
-
-                dx = sx * cell[0, 0] + sy * cell[1, 0] + sz * cell[2, 0]
-                dy = sx * cell[0, 1] + sy * cell[1, 1] + sz * cell[2, 1]
-                dz = sx * cell[0, 2] + sy * cell[1, 2] + sz * cell[2, 2]
-
-                distance = np.sqrt(dx * dx + dy * dy + dz * dz)
-
-                if distance < r_max:
-                    ibin = int(distance / dr)
-                    frame_counts[ibin] += 2.0
-                    if species_ids is not None and pair_index is not None:
-                        ipair = pair_index[species_ids[iatom], species_ids[jatom]]
-                        if ipair >= 0:
-                            partial_counts[iframe, ipair, ibin] += 2.0
-
-    return counts_by_frame, partial_counts
-
-
-def _normalize_rdf(
-    counts: NDArray[np.float64],
-    natoms: int,
-    volumes: NDArray[np.float64],
-    dr: float,
-) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """
-    Normalize per-frame RDF pair counts into ``g(r)``.
-    """
-    nbins = counts.shape[1]
-    edges, shell_volumes = _rdf_edges_and_shell_volumes(nbins, dr)
-    r = 0.5 * (edges[:-1] + edges[1:])
-    densities = natoms / volumes
-
-    normalization = (
-        (natoms - 1) * densities[:, np.newaxis] * shell_volumes[np.newaxis, :]
-    )
-    g_r = np.divide(
-        counts,
-        normalization,
-        out=np.zeros_like(counts, dtype=np.float64),
-        where=normalization > 0.0,
-    )
-
-    return r, np.asarray(g_r, dtype=np.float64)
-
-
-def _normalize_partial_rdf(
-    counts: NDArray[np.float64],
-    pair_keys: Sequence[tuple[str, str]],
-    species_counts: dict[str, int],
-    volumes: NDArray[np.float64],
-    dr: float,
-) -> NDArray[np.float64]:
-    """
-    Normalize per-frame partial RDF counts into species-resolved ``g_ab(r)``.
-
-    Counts are accumulated as ordered neighbor counts: each unordered pair
-    contributes ``2`` counts. For cross pairs this is normalized by the sum of
-    the two directional ideal-gas counts, ``N_a rho_b + N_b rho_a``.
-    """
-    nframes, npairs, nbins = counts.shape
-    _, shell_volumes = _rdf_edges_and_shell_volumes(nbins, dr)
-    g_r = np.zeros((nframes, npairs, nbins), dtype=np.float64)
-
-    for ipair, (first, second) in enumerate(pair_keys):
-        n_first = species_counts[first]
-        n_second = species_counts[second]
-        if first == second:
-            prefactors = (n_first - 1) * (n_first / volumes)
-        else:
-            prefactors = n_first * (n_second / volumes) + n_second * (n_first / volumes)
-        normalization = prefactors[:, np.newaxis] * shell_volumes[np.newaxis, :]
-        g_r[:, ipair, :] = np.divide(
-            counts[:, ipair, :],
-            normalization,
-            out=np.zeros((nframes, nbins), dtype=np.float64),
-            where=normalization > 0.0,
-        )
-
-    return g_r
-
-
-def _rdf_edges_and_shell_volumes(
-    nbins: int,
-    dr: float,
-) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Return RDF bin edges and spherical shell volumes."""
-    edges = np.arange(nbins + 1, dtype=np.float64) * dr
-    shell_volumes = (4.0 / 3.0) * np.pi * (edges[1:] ** 3 - edges[:-1] ** 3)
-    return edges, shell_volumes
