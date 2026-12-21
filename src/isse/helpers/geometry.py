@@ -3,7 +3,11 @@
 import numpy as np
 from numpy.typing import NDArray
 
-from .._cpp import pairwise_mic_distances, pairwise_mic_displacements
+from .._cpp import (
+    mic_displacements,
+    mic_pairwise_distances,
+    mic_pairwise_displacements,
+)
 from .minkowski_reduce import minkowski_reduce
 
 _ORTHOGONALITY_TOLERANCE = 10 * np.finfo(np.float64).eps
@@ -67,7 +71,7 @@ def dist_mic(
 
     is_orthorhombic = _is_orthorhombic(reduced_cell)
 
-    distances = pairwise_mic_distances(
+    distances = mic_pairwise_distances(
         np.require(positions, requirements=("C", "A")),
         reduced_cell,
         reduced_cell_inv,
@@ -128,7 +132,7 @@ def displacements_mic(
 
     is_orthorhombic = _is_orthorhombic(reduced_cell)
 
-    displacements = pairwise_mic_displacements(
+    displacements = mic_pairwise_displacements(
         np.require(positions, requirements=("C", "A")),
         reduced_cell,
         reduced_cell_inv,
@@ -139,3 +143,53 @@ def displacements_mic(
         return displacements, reduced_cell
 
     return displacements
+
+
+def minimum_image_displacements(
+    displacements: NDArray[np.float64],
+    cell: NDArray[np.float64],
+    *,
+    return_reduced_cell: bool = False,
+) -> NDArray[np.float64] | tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Return one minimum-image vector per Cartesian displacement.
+
+    Parameters
+    ----------
+    displacements : ndarray of float64, shape (M, 3)
+        Cartesian displacement vectors.
+    cell : ndarray of float64, shape (3, 3)
+        Cell matrix with lattice vectors stored as rows.
+    return_reduced_cell : bool, optional
+        Whether to also return the Minkowski-reduced cell.
+
+    Returns
+    -------
+    images : ndarray of float64, shape (M, 3)
+        Minimum-image vectors in the same order as the input.
+    reduced_cell : ndarray of float64, shape (3, 3), optional
+        Minkowski-reduced cell.
+    """
+    if cell.shape != (3, 3):
+        raise ValueError(f"Cell matrix must have shape (3, 3), found {cell.shape}.")
+    if displacements.ndim != 2 or displacements.shape[1] != 3:
+        raise ValueError(
+            f"Displacements must have shape (M, 3), found {displacements.shape}."
+        )
+    if displacements.dtype != np.float64 or cell.dtype != np.float64:
+        raise TypeError("displacements and cell must have dtype float64")
+
+    reduced_cell, _ = minkowski_reduce(cell)
+    reduced_cell_inv = np.asarray(np.linalg.inv(reduced_cell), dtype=np.float64)
+    is_orthorhombic = _is_orthorhombic(reduced_cell)
+
+    images = mic_displacements(
+        np.require(displacements, requirements=("C", "A")),
+        reduced_cell,
+        reduced_cell_inv,
+        is_orthorhombic=is_orthorhombic,
+    )
+
+    if return_reduced_cell:
+        return images, reduced_cell
+
+    return images

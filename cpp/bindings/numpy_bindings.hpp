@@ -24,6 +24,9 @@ using ArrayOutput =
 
 using PositionsInput = nb::ndarray<nb::numpy, const double, nb::shape<-1, 3>,
                                    nb::device::cpu, nb::c_contig>;
+
+using PositionsOutput = nb::ndarray<nb::numpy, const double, nb::shape<-1, 3>,
+                                    nb::device::cpu, nb::c_contig>;
 using MatrixOutput =
     nb::ndarray<nb::numpy, double, nb::ndim<2>, nb::device::cpu, nb::c_contig>;
 
@@ -40,8 +43,8 @@ Array require_numpy_input(nb::handle value, nb::handle ndarray_type) {
   if (!PyObject_TypeCheck(
           value.ptr(), reinterpret_cast<PyTypeObject *>(ndarray_type.ptr())) ||
       !nb::try_cast(value, array, false)) {
-    throw nb::type_error(
-        "Expected a C-contiguous NumPy array with the required dtype and shape");
+    throw nb::type_error("Expected a C-contiguous NumPy array with the "
+                         "required dtype and shape");
   }
   using Element = std::remove_pointer_t<decltype(array.data())>;
   if (reinterpret_cast<std::uintptr_t>(array.data()) % alignof(Element) != 0) {

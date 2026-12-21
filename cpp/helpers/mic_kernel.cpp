@@ -131,4 +131,23 @@ void pairwise_displacements(std::span<const double> positions,
   }
 }
 
+void minimum_image_displacements(std::span<const double> displacements,
+                                 std::span<const double, 9> reduced_cell,
+                                 std::span<const double, 9> reduced_cell_inv,
+                                 bool is_orthorhombic,
+                                 std::span<double> mic_displacements) {
+
+  const std::size_t n = displacements.size() / 3;
+  for (std::size_t i = 0; i < n; ++i) {
+    const std::array<double, 3> delta{displacements[3 * i],
+                                      displacements[3 * i + 1],
+                                      displacements[3 * i + 2]};
+    const auto image = minimum_image_displacement(
+        delta, reduced_cell, reduced_cell_inv, is_orthorhombic);
+    for (std::size_t k = 0; k < 3; ++k) {
+      mic_displacements[3 * i + k] = image[k];
+    }
+  }
+}
+
 } // namespace isse::geometry
