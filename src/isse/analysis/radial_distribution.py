@@ -91,7 +91,7 @@ def calculate_rdf(
     is_orthorhombic = _is_orthorhombic(reduced_cell)
 
     # Minkowski reduction puts the shortest lattice vector first.
-    min_cell_vector_norm = np.linalg.norm(reduced_cell[0])
+    min_cell_vector_norm = np.float64(np.linalg.norm(reduced_cell[0]))
     r_lim = 0.5 * min_cell_vector_norm
 
     if r_max > r_lim:
