@@ -106,11 +106,15 @@ class RDFTests(unittest.TestCase):
             path = Path(directory) / 'trajectory'
             path.touch()
             trajectory = Trajectory(path, range(len(frames)), lambda path, offset: frames[offset])
-            first = calculate_rdf(trajectory, 4., 8, batch_size=1)
-            second = calculate_rdf(trajectory, 4., 8, batch_size=3, n_threads=2)
-        assert_array_equal(first['r'], second['r'])
-        assert_array_equal(first['g_r'], second['g_r'])
-        self.assertEqual(first['g_r'].shape, (3, 8))
+            for partial, shape in ((False, (3, 8)), (True, (3, 3, 8))):
+                with self.subTest(partial=partial):
+                    first = calculate_rdf(trajectory, 4., 8, batch_size=1, partial=partial)
+                    second = calculate_rdf(
+                        trajectory, 4., 8, batch_size=3, partial=partial, n_threads=2
+                    )
+                    assert_array_equal(first['r'], second['r'])
+                    assert_array_equal(first['g_r'], second['g_r'])
+                    self.assertEqual(first['g_r'].shape, shape)
 
     def test_varying_cell_across_batches(self):
         frames = [Atoms(symbols=['Si', 'Si'], cell=np.eye(3) * length,
@@ -123,11 +127,20 @@ class RDFTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'fixed cell'):
                 calculate_rdf(trajectory, 3., 4, batch_size=1)
 
-    def test_partial_requests_are_rejected(self):
-        atoms = Atoms(symbols=['Si', 'O'], cell=np.eye(3) * 8, positions=np.zeros((2, 3)))
-        for kwargs in ({'partial': True}, {'species_pairs': [('Si', 'O')]}):
-            with self.subTest(kwargs=kwargs), self.assertRaisesRegex(ValueError, 'total RDFs'):
-                calculate_rdf(atoms, 3., 6, **kwargs)
+    def test_partial_pair_order_and_normalization(self):
+        atoms = Atoms(symbols=['Si', 'O', 'Si'], cell=np.eye(3) * 8,
+                      positions=np.array([[0., 0., 0.], [0.5, 0., 0.], [1.5, 0., 0.]]))
+        result = calculate_rdf(
+            atoms, 3., 3, partial=True,
+            species_pairs=[('O', 'Si'), ('Si', 'O'), ('Si', 'Si'), ('O', 'O')],
+        )
+        self.assertEqual(result['pairs'], (('O', 'Si'), ('Si', 'Si'), ('O', 'O')))
+        shell_volumes = (4 * np.pi / 3) * np.diff(np.arange(4.)**3)
+        expected = 512 / shell_volumes * np.array([[0.5, 0.5, 0.], [0., 1., 0.], [0., 0., 0.]])
+        assert_allclose(result['g_r'], expected)
+
+        with self.assertRaisesRegex(ValueError, 'requires explicit partial=True'):
+            calculate_rdf(atoms, 3., 3, species_pairs=[('Si', 'O')])
 
     def test_single_atom(self):
         atoms = Atoms(symbols=['Si'], cell=np.eye(3) * 8, positions=np.zeros((1, 3)))

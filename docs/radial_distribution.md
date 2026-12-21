@@ -1,11 +1,12 @@
 # Radial distribution function
 
-`isse.calculate_rdf` computes the total radial distribution function of a
+`isse.calculate_rdf` computes total and species-resolved radial distribution functions of a
 three-dimensional periodic system. It requires the ISSE C++ extension and
 accepts either one `Atoms` configuration or a lazy `Trajectory` with a fixed
 cell. Every frame must contain at least two atoms, with the same atom count
-and sequence of chemical symbols throughout the trajectory. Partial RDFs and
-trajectories with changing cell matrices raise `ValueError`.
+and sequence of chemical symbols throughout the trajectory. Cell matrix
+entries must match the first frame within an absolute tolerance of
+`1e-12` in the input length unit, or the calculation raises `ValueError`.
 
 ## Python interface
 
@@ -83,18 +84,41 @@ Normalization uses the effective shell width even when `r_max` is reduced.
 Trajectory rows are normalized individually. Take `rdf["g_r"].mean(axis=0)`
 when you want an equally weighted average over trajectory frames.
 
+## Partial RDFs
+
+Pass `partial=True` to compute all unordered species pairs. To compute a
+subset in a specific order, pass both `partial=True` and
+`species_pairs=[("O", "Si"), ("Si", "Si")]`. Reversed
+duplicates share a slot and retain the label from the first request. The
+returned `pairs` tuple labels the pair axis of `g_r`, which has shape
+`(n_pairs, n_bins)` for one configuration or `(n_frames, n_pairs, n_bins)`
+for a trajectory.
+
+The same shell-volume normalization applies. The number of ordered pairs is
+$N_a(N_a-1)$ for two atoms of the same species and $2N_aN_b$ for distinct
+species. A requested pair with zero available atom pairs gives a row of zeros.
+
 ## Batching and native arrays
 
-`batch_size` sets how many frames Python reads and packs at a time. The C++
-kernel writes one histogram per frame and divides the frames in a batch among
-up to `n_threads` workers. The returned array still contains all frame rows.
+`batch_size` sets how many frames Python reads and packs at a time. The
+default `-1` packs all frames into one batch. Use a positive batch size to
+limit how many input frames are packed together. The C++ kernel divides each
+batch among up to `n_threads` workers, with a default of one. The returned
+array contains all frame rows.
 Each frame visits every distinct pair, so pair enumeration scales as
 $O(N^2)$ per frame.
 
 The [native binding](../cpp/bindings/compute_rdf.cpp) accepts aligned,
 C-contiguous NumPy `float64` inputs with shapes `(batch_frames, n_atoms, 3)` for
-positions and `(3, 3)` for the reduced cell and its inverse. It reads those
-buffers directly and returns a tuple of bin centers and normalized RDF values with shapes
-`(n_bins,)` and `(batch_frames, n_bins)`. The two arrays share a capsule that
-owns the C++ result and keeps both buffers alive. The public Python wrapper
-handles cell preparation and batch assembly.
+positions and `(3, 3)` for the reduced cell and its inverse. The partial
+binding also takes aligned, C-contiguous NumPy `int64` arrays for per-atom
+species IDs and the symmetric species-pair table. Both bindings read the input
+buffers directly and return bin centers of shape `(n_bins,)` and normalized
+RDF values of shape `(batch_frames, n_bins)` for the total or
+`(batch_frames, n_pairs, n_bins)` for partials. The two arrays share a capsule
+that owns the C++ result and keeps both buffers alive.
+
+Both bindings release the Python GIL during the native computation and
+reacquire it before constructing the output arrays. Callers must avoid
+modifying the input arrays from other threads while the kernel reads them.
+The public Python wrapper handles cell preparation and batch assembly.

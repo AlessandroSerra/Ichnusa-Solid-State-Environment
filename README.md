@@ -266,7 +266,7 @@ print(rdf["r"])       # shape (n_bins,)
 print(rdf["g_r"])     # shape (n_frames, n_bins)
 ```
 
-`calculate_rdf` requires the C++ extension and computes the total RDF for a fixed periodic cell with at least two atoms. The kernel uses minimum-image distances in a Minkowski-reduced cell and caps the cutoff at half the shortest nonzero lattice translation. The returned `r` gives the bin centers for the effective cutoff. The calculation reads trajectory frames in batches and can parallelize them with `n_threads`. Passing a single `Atoms` object returns a one-dimensional `g_r` array.
+`calculate_rdf` requires the C++ extension and computes total and species-resolved RDFs for a fixed periodic cell with at least two atoms. The kernel uses minimum-image distances in a Minkowski-reduced cell and caps the cutoff at half the shortest nonzero lattice translation. The returned `r` gives the bin centers for the effective cutoff. The calculation reads trajectory frames in batches and can parallelize them with `n_threads`. A single `Atoms` object returns a one-dimensional `g_r` array for the total RDF. See the [RDF guide](docs/radial_distribution.md#partial-rdfs) for partial RDF shapes and pair selection.
 
 ## Mean squared displacement
 

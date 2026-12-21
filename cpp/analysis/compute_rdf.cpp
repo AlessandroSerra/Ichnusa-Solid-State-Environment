@@ -1,7 +1,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <iostream>
 #include <numbers>
 #include <span>
 #include <stdexcept>
@@ -10,8 +9,6 @@
 
 #include "../helpers/mic_kernel.hpp"
 #include "compute_rdf.hpp"
-
-namespace geometry = isse::geometry;
 
 namespace isse::analysis {
 
@@ -33,11 +30,10 @@ double cell_volume(std::span<const double, 9> m) {
                   a02 * (a10 * a21 - a11 * a20));
 }
 
-void normalize_rdf(std::span<double> counts, std::size_t n_atoms, double dr,
-                   std::span<const double, 9> reduced_cell) {
+namespace {
 
-  const double n = static_cast<double>(n_atoms);
-  const double pair_density = n * (n - 1.0) / cell_volume(reduced_cell);
+void normalize_counts(std::span<double> counts, double pair_density,
+                      double dr) {
   const double shell_factor = (4.0 / 3.0) * std::numbers::pi * dr;
 
   for (std::size_t bin = 0; bin < counts.size(); ++bin) {
@@ -50,12 +46,12 @@ void normalize_rdf(std::span<double> counts, std::size_t n_atoms, double dr,
   }
 }
 
-void histogram_rdf(std::span<const double> positions,
-                   std::span<const double, 9> reduced_cell,
-                   std::span<const double, 9> reduced_cell_inv,
-                   bool is_orthorhombic, double r_max, std::size_t n_bins,
-                   std::span<double> &counts) {
-
+template <typename AddPair>
+void visit_rdf_pairs(std::span<const double> positions,
+                     std::span<const double, 9> reduced_cell,
+                     std::span<const double, 9> reduced_cell_inv,
+                     bool is_orthorhombic, double r_max, std::size_t n_bins,
+                     AddPair add_pair) {
   const double dr = r_max / n_bins;
   const double r_max_sq = r_max * r_max;
   std::size_t n = positions.size() / 3;
@@ -73,86 +69,21 @@ void histogram_rdf(std::span<const double> positions,
       if (delta_cart_mic_sq < r_max_sq) {
         const auto bin =
             static_cast<std::size_t>(std::sqrt(delta_cart_mic_sq) / dr);
-        counts[std::min(bin, n_bins - 1)] += 2.0;
+        add_pair(i, j, std::min(bin, n_bins - 1));
       }
     }
   }
 }
 
-RdfHistogramResult compute_rdf(std::span<const double> positions,
-                               std::span<const double, 9> reduced_cell,
-                               std::span<const double, 9> reduced_cell_inv,
-                               bool is_orthorhombic, double r_max,
-                               std::size_t n_bins, std::size_t n_frames,
-                               std::size_t n_threads) {
-
-  if (n_frames == 0) {
-    throw std::invalid_argument("Unable to compute RDF with no frames");
+template <typename Job>
+void run_frame_jobs(std::size_t n_frames, std::size_t n_threads, Job job) {
+  if (n_threads == 0) {
+    throw std::invalid_argument("n_threads must be positive");
   }
-  if (n_bins == 0) {
-    throw std::invalid_argument("Unable to compute RDF with no bins");
-  }
-  if (!std::isfinite(r_max) || r_max <= 0.0) {
-    throw std::invalid_argument(
-        "Unable to compute RDF, r_max must be finite and positive");
-  }
-
-  const std::size_t n_atoms = positions.size() / n_frames / 3;
-  if (n_atoms <= 1) {
-    throw std::invalid_argument(
-        "Unable to compute RDF with less than two atoms");
-  }
-
-  std::array<double, 3> min_cell_vector;
-  std::ranges::copy(reduced_cell.subspan(0, 3), min_cell_vector.begin());
-  const double r_lim = 0.5 * std::sqrt(norm_squared(min_cell_vector));
-
-  if (r_max > r_lim) {
-    std::cout << "Requested r_max=" << r_max << " exceeds cell limit, using "
-              << r_lim << " instead\n";
-    r_max = r_lim;
-  }
-
-  RdfHistogramResult results;
-  if (n_bins > results.frame_rdf.max_size() / n_frames) {
-    throw std::length_error("RDF histogram exceeds the maximum buffer size");
-  }
-  results.frame_rdf.resize(n_frames * n_bins, 0.0);
-  results.bin_centers.resize(n_bins);
-
-  const double dr = r_max / n_bins;
-  for (std::size_t i = 0; i < n_bins; ++i) {
-    results.bin_centers[i] = (static_cast<double>(i) + 0.5) * dr;
-  }
-  std::span<double> frame_rdf_view(results.frame_rdf);
-  const std::size_t frame_size = n_atoms * 3;
-
-  auto job = [n_bins, n_atoms, r_max, dr, frame_size, reduced_cell,
-              reduced_cell_inv, is_orthorhombic, positions,
-              frame_rdf_view](std::size_t begin, std::size_t end) {
-    for (std::size_t i = begin; i < end; ++i) {
-      std::span<double> counts_view =
-          frame_rdf_view.subspan(i * n_bins, n_bins);
-      histogram_rdf(positions.subspan(i * frame_size, frame_size), reduced_cell,
-                    reduced_cell_inv, is_orthorhombic, r_max, n_bins,
-                    counts_view);
-      normalize_rdf(counts_view, n_atoms, dr, reduced_cell);
-    }
-  };
-
-  if (n_threads <= 0) {
-    n_threads = 1;
-    std::cout << "Number of threads must be positive, defaulting to 1\n";
-  }
-  if (n_threads > n_frames) {
-    n_threads = n_frames;
-    std::cout << "Unable to use more threads than frames, adjusted n_theads to "
-              << n_frames
-              << "\nRemember: from great power comes great responsibility";
-  }
+  n_threads = std::min(n_threads, n_frames);
   if (n_threads == 1) {
     job(0, n_frames);
-    return results;
+    return;
   }
 
   const std::size_t frame_batches = n_frames / n_threads;
@@ -173,6 +104,174 @@ RdfHistogramResult compute_rdf(std::span<const double> positions,
   for (auto &t : threads) {
     t.join();
   }
+}
+
+RdfHistogramResult make_rdf_result(std::size_t n_frames, std::size_t n_pairs,
+                                   std::size_t n_bins, double r_max) {
+  RdfHistogramResult results;
+  if (n_bins > results.frame_rdf.max_size() / n_frames / n_pairs) {
+    throw std::length_error("RDF histogram exceeds the maximum buffer size");
+  }
+  results.frame_rdf.resize(n_frames * n_pairs * n_bins, 0.0);
+  results.bin_centers.resize(n_bins);
+  const double dr = r_max / n_bins;
+  for (std::size_t i = 0; i < n_bins; ++i) {
+    results.bin_centers[i] = (static_cast<double>(i) + 0.5) * dr;
+  }
+  return results;
+}
+
+std::size_t validate_rdf_batch(std::span<const double> positions, double r_max,
+                               std::size_t n_bins, std::size_t n_frames) {
+  if (n_frames == 0) {
+    throw std::invalid_argument("Unable to compute RDF with no frames");
+  }
+  if (n_bins == 0) {
+    throw std::invalid_argument("Unable to compute RDF with no bins");
+  }
+  if (!std::isfinite(r_max) || r_max <= 0.0) {
+    throw std::invalid_argument(
+        "Unable to compute RDF, r_max must be finite and positive");
+  }
+
+  const std::size_t n_atoms = positions.size() / n_frames / 3;
+  if (n_atoms <= 1) {
+    throw std::invalid_argument(
+        "Unable to compute RDF with less than two atoms");
+  }
+
+  return n_atoms;
+}
+
+} // namespace
+
+void normalize_rdf(std::span<double> counts, std::size_t n_atoms, double dr,
+                   std::span<const double, 9> reduced_cell) {
+  const double n = static_cast<double>(n_atoms);
+  normalize_counts(counts, n * (n - 1.0) / cell_volume(reduced_cell), dr);
+}
+
+void histogram_rdf(std::span<const double> positions,
+                   std::span<const double, 9> reduced_cell,
+                   std::span<const double, 9> reduced_cell_inv,
+                   bool is_orthorhombic, double r_max, std::size_t n_bins,
+                   std::span<double> &counts) {
+  visit_rdf_pairs(positions, reduced_cell, reduced_cell_inv, is_orthorhombic,
+                  r_max, n_bins,
+                  [counts](std::size_t, std::size_t, std::size_t bin) {
+                    counts[bin] += 2.0;
+                  });
+}
+
+RdfHistogramResult compute_rdf(std::span<const double> positions,
+                               std::span<const double, 9> reduced_cell,
+                               std::span<const double, 9> reduced_cell_inv,
+                               bool is_orthorhombic, double r_max,
+                               std::size_t n_bins, std::size_t n_frames,
+                               std::size_t n_threads) {
+
+  const auto n_atoms = validate_rdf_batch(positions, r_max, n_bins, n_frames);
+  auto results = make_rdf_result(n_frames, 1, n_bins, r_max);
+  const double dr = r_max / n_bins;
+  std::span<double> frame_rdf_view(results.frame_rdf);
+  const std::size_t frame_size = n_atoms * 3;
+
+  auto job = [n_bins, n_atoms, r_max, dr, frame_size, reduced_cell,
+              reduced_cell_inv, is_orthorhombic, positions,
+              frame_rdf_view](std::size_t begin, std::size_t end) {
+    for (std::size_t i = begin; i < end; ++i) {
+      std::span<double> counts_view =
+          frame_rdf_view.subspan(i * n_bins, n_bins);
+      histogram_rdf(positions.subspan(i * frame_size, frame_size), reduced_cell,
+                    reduced_cell_inv, is_orthorhombic, r_max, n_bins,
+                    counts_view);
+      normalize_rdf(counts_view, n_atoms, dr, reduced_cell);
+    }
+  };
+
+  run_frame_jobs(n_frames, n_threads, job);
+  return results;
+}
+
+RdfHistogramResult compute_partial_rdf(
+    std::span<const double> positions, std::span<const double, 9> reduced_cell,
+    std::span<const double, 9> reduced_cell_inv, bool is_orthorhombic,
+    double r_max, std::size_t n_bins, std::size_t n_frames,
+    std::span<const std::int64_t> species_ids,
+    std::span<const std::int64_t> pair_matrix, std::size_t n_species,
+    std::size_t n_pairs, std::size_t n_threads) {
+  const auto n_atoms = validate_rdf_batch(positions, r_max, n_bins, n_frames);
+  if (species_ids.size() != n_atoms || n_species == 0 || n_species > n_atoms ||
+      pair_matrix.size() / n_species != n_species ||
+      pair_matrix.size() % n_species != 0 || n_pairs == 0 ||
+      n_pairs > pair_matrix.size()) {
+    throw std::invalid_argument("Invalid partial RDF dimensions");
+  }
+
+  std::vector<std::size_t> populations(n_species, 0);
+  for (const auto id : species_ids) {
+    if (id < 0 || static_cast<std::uint64_t>(id) >= n_species) {
+      throw std::invalid_argument("Species ID is out of range");
+    }
+    ++populations[static_cast<std::size_t>(id)];
+  }
+
+  const double volume = cell_volume(reduced_cell);
+  if (!std::isfinite(volume) || volume <= 0.0) {
+    throw std::invalid_argument(
+        "Partial RDF requires a finite, positive cell volume");
+  }
+  std::vector<double> pair_densities(n_pairs, -1.0);
+  for (std::size_t a = 0; a < n_species; ++a) {
+    for (std::size_t b = a; b < n_species; ++b) {
+      const auto pair = pair_matrix[a * n_species + b];
+      if (pair < -1 ||
+          (pair >= 0 && static_cast<std::uint64_t>(pair) >= n_pairs) ||
+          pair != pair_matrix[b * n_species + a]) {
+        throw std::invalid_argument("Invalid partial RDF pair matrix");
+      }
+      if (pair == -1) {
+        continue;
+      }
+      auto &density = pair_densities[static_cast<std::size_t>(pair)];
+      if (density >= 0.0) {
+        throw std::invalid_argument("Duplicate partial RDF slot");
+      }
+      const double na = static_cast<double>(populations[a]);
+      const double nb = static_cast<double>(populations[b]);
+      const double ordered_pairs = a == b ? na * (na - 1.0) : 2.0 * na * nb;
+      density = ordered_pairs / volume;
+    }
+  }
+  if (std::ranges::count(pair_densities, -1.0) != 0) {
+    throw std::invalid_argument("Missing partial RDF slot");
+  }
+
+  auto results = make_rdf_result(n_frames, n_pairs, n_bins, r_max);
+  const std::span<double> frame_rdf(results.frame_rdf);
+  const std::size_t frame_size = n_atoms * 3;
+  const std::size_t rdf_size = n_pairs * n_bins;
+  const double dr = r_max / n_bins;
+  run_frame_jobs(n_frames, n_threads, [&](std::size_t begin, std::size_t end) {
+    for (std::size_t frame = begin; frame < end; ++frame) {
+      const auto counts = frame_rdf.subspan(frame * rdf_size, rdf_size);
+      visit_rdf_pairs(
+          positions.subspan(frame * frame_size, frame_size), reduced_cell,
+          reduced_cell_inv, is_orthorhombic, r_max, n_bins,
+          [&](std::size_t i, std::size_t j, std::size_t bin) {
+            const auto a = static_cast<std::size_t>(species_ids[i]);
+            const auto b = static_cast<std::size_t>(species_ids[j]);
+            const auto pair = pair_matrix[a * n_species + b];
+            if (pair >= 0) {
+              counts[static_cast<std::size_t>(pair) * n_bins + bin] += 2.0;
+            }
+          });
+      for (std::size_t pair = 0; pair < n_pairs; ++pair) {
+        normalize_counts(counts.subspan(pair * n_bins, n_bins),
+                         pair_densities[pair], dr);
+      }
+    }
+  });
   return results;
 }
 

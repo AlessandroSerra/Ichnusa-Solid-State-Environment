@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <type_traits>
 
 #include <nanobind/ndarray.h>
 
@@ -40,10 +41,11 @@ Array require_numpy_input(nb::handle value, nb::handle ndarray_type) {
           value.ptr(), reinterpret_cast<PyTypeObject *>(ndarray_type.ptr())) ||
       !nb::try_cast(value, array, false)) {
     throw nb::type_error(
-        "Expected a C-contiguous float64 NumPy array with the required shape");
+        "Expected a C-contiguous NumPy array with the required dtype and shape");
   }
-  if (reinterpret_cast<std::uintptr_t>(array.data()) % alignof(double) != 0) {
-    throw nb::type_error("Expected a NumPy array aligned for float64 access");
+  using Element = std::remove_pointer_t<decltype(array.data())>;
+  if (reinterpret_cast<std::uintptr_t>(array.data()) % alignof(Element) != 0) {
+    throw nb::type_error("Expected an aligned NumPy array");
   }
   return array;
 }
