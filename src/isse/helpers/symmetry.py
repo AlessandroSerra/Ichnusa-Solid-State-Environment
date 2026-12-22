@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections import deque
+from collections import deque, Counter
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, cast
 
@@ -11,7 +11,8 @@ import numpy as np
 from numpy.typing import NDArray
 from spglib import standardize_cell
 
-from .geometry import get_scaled_positions
+from .._cpp import mic_displacements
+from .geometry import _prepare_mic_cell, get_scaled_positions
 
 if TYPE_CHECKING:
     from spglib import SpgCell
@@ -133,7 +134,7 @@ def find_primitive_cell(
 
     numbers = np.array(
         [symbol_to_number[symbol] for symbol in symbols],
-        dtype=np.int32,
+        dtype=np.int64,
     )
 
     spglib_cell = cast(
@@ -304,7 +305,7 @@ def _get_supercell_transform_matrix(
 
 
 def _generate_qpoints(
-    supercell: NDArray[np.int32],
+    supercell: NDArray[np.int64],
 ) -> NDArray[np.float64]:
     """
     Generate q-points commensurate with an integer supercell supercell.
@@ -353,7 +354,7 @@ def _generate_qpoints(
     if not np.allclose(supercell, rounded, rtol=0.0, atol=0.0):
         raise ValueError("supercell_supercell must contain integer values")
 
-    supercell = np.asarray(rounded, dtype=np.int32)
+    supercell = np.asarray(rounded, dtype=np.int64)
 
     determinant = round(np.linalg.det(supercell))
     nqpoints = abs(determinant)
@@ -422,42 +423,48 @@ def _generate_qpoints(
 
 
 def map_atoms_to_primitive(
-    atoms: Atoms,
-    primitive_cell: NDArray[np.float64] | None = None,
-    basis: NDArray[np.float64] | None = None,
+    positions: NDArray[np.float64],
+    cell: NDArray[np.float64],
+    primitive_cell: NDArray[np.float64],
+    basis: NDArray[np.float64],
+    symbols: Sequence[str],
+    basis_symbols: Sequence[str],
     tolerance: float = 1e-3,
 ) -> tuple[
-    tuple[NDArray[np.int32], NDArray[np.int32]],
+    tuple[NDArray[np.int64], NDArray[np.int64]],
     NDArray[np.float64],
 ]:
     """
-    Map atoms to primitive-cell translations and basis sites.
+    Map atoms to primitive-cell translations and basis sites of matching species.
 
-    Each Cartesian atomic position is represented as
+    An assigned site has Cartesian position
 
-    ``position = (cell_index + basis[basis_index]) @ primitive_cell``
+    ``(cell_index + basis[basis_index]) @ primitive_cell``.
 
-    within the specified tolerance. The primitive cell and its basis may be
-    supplied explicitly. If both are omitted, they are determined from the
-    input structure using spglib.
+    Its distance from the input position must be within ``tolerance``, and its
+    chemical symbol must match ``basis_symbols[basis_index]``. Each site is
+    assigned once modulo the supercell translations.
 
     Parameters
     ----------
-    atoms : Atoms
-        Atomistic configuration containing Cartesian positions.
-    primitive_cell : numpy.ndarray or None, optional
+    positions : numpy.ndarray
+        Cartesian positions of the system, with shape ``(n_atoms, 3)``.
+    cell : numpy.ndarray
+        Simulation supercell, with shape ``(3, 3)`` and vectors stored by row.
+    primitive_cell : numpy.ndarray
         Primitive-cell matrix with shape ``(3, 3)``. Cell vectors are stored
-        by row. It must be provided together with ``basis``. If omitted, the
-        primitive cell is determined automatically using spglib.
-    basis : numpy.ndarray or None, optional
+        by row.
+    basis : numpy.ndarray
         Basis-site positions in scaled coordinates relative to
-        ``primitive_cell``, with shape ``(n_basis, 3)``. It must be provided
-        together with ``primitive_cell``.
+        ``primitive_cell``, with shape ``(n_basis, 3)``.
+    symbols : sequence of str
+        Chemical symbols in position order.
+    basis_symbols : sequence of str
+        Expected chemical symbol for each site in ``basis``.
     tolerance : float, optional
         Maximum allowed Cartesian mapping residual, in the same length units
-        as the atomic positions and cell vectors. It is also used as the
-        spglib symmetry tolerance when the primitive structure is determined
-        automatically. The default is ``1e-3``.
+        as the atomic positions and cell vectors. It must be smaller than half
+        the length of the shortest nonzero primitive lattice translation.
 
     Returns
     -------
@@ -469,123 +476,162 @@ def map_atoms_to_primitive(
         - ``basis_indices`` with shape ``(n_atoms,)``, giving the corresponding
           primitive basis-site index.
     residuals : numpy.ndarray
-        Cartesian mapping residual for each atom, with shape ``(n_atoms,)``.
+        Norm of the Cartesian mapping residual for each atom, with shape
+        ``(n_atoms,)``.
 
     Raises
     ------
+    TypeError
+        If ``symbols`` or ``basis_symbols`` is passed as a bare string/bytes.
     ValueError
-        If atomic positions are absent, only one of ``primitive_cell`` and
-        ``basis`` is supplied, the supplied arrays have invalid shapes, the
-        atom count is incompatible with the number of basis sites, the mapping
-        residual exceeds ``tolerance``, or the basis-site populations are
-        inconsistent.
-    ImportError
-        If the primitive structure must be determined automatically but
-        spglib is not installed.
+        If the input is invalid, the stoichiometry does not match, an atom has
+        zero or multiple matching-species sites within ``tolerance``, a
+        translation cannot be recovered as an integer, or more than one atom
+        maps to the same periodic site.
+    OverflowError
+        If a primitive-cell translation exceeds the int64 range.
     """
-    positions = atoms.positions
 
-    if positions is None:
-        raise ValueError("Atoms object contains no positions")
-
-    if (primitive_cell is None) != (basis is None):
-        raise ValueError("primitive_cell and basis must be provided together")
-
-    if primitive_cell is None and basis is None:
-        logger.info(
-            "Primitive cell and basis not provided; determining them with spglib"
-        )
-
-        primitive_atoms = find_primitive_cell(
-            atoms,
-            tolerance=tolerance,
-        )
-
-        primitive_positions = primitive_atoms.positions
-        primitive_cell = primitive_atoms.cell
-        basis = get_scaled_positions(primitive_positions, primitive_cell)
-    else:
-        logger.info("Using user-provided primitive cell and basis")
-
-    assert primitive_cell is not None
-    assert basis is not None
-
-    positions = np.asarray(positions, dtype=np.float64)
-    primitive_cell = np.asarray(primitive_cell, dtype=np.float64)
-    basis = np.asarray(basis, dtype=np.float64)
-
+    if positions.ndim != 2 or positions.shape[1] != 3:
+        raise ValueError(f"positions must have shape (N, 3), found {positions.shape}")
     if primitive_cell.shape != (3, 3):
         raise ValueError(
             f"primitive_cell must have shape (3, 3), found {primitive_cell.shape}"
         )
-
     if basis.ndim != 2 or basis.shape[1] != 3:
         raise ValueError(f"basis must have shape (n_basis, 3), found {basis.shape}")
+    if not np.isfinite(tolerance) or tolerance < 0.0:
+        raise ValueError("Mapping tolerance must be finite and non-negative")
+    if isinstance(symbols, (str, bytes)) or isinstance(basis_symbols, (str, bytes)):
+        raise TypeError("symbols and basis_symbols must be sequences of str, not str")
 
     natoms = len(positions)
     nbasis = len(basis)
 
     if nbasis == 0:
         raise ValueError("basis must contain at least one site")
+    if len(symbols) != natoms:
+        raise ValueError("symbols must contain one entry per position")
+    if len(basis_symbols) != nbasis:
+        raise ValueError("basis_symbols must contain one entry per basis site")
+    if not np.isfinite(positions).all() or not np.isfinite(basis).all():
+        raise ValueError("positions and basis must contain only finite values")
 
-    if natoms % nbasis != 0:
-        raise ValueError(f"{natoms} atoms are not divisible by {nbasis} basis sites")
+    transform = _get_supercell_transform_matrix(cell, primitive_cell)
+    n_cells = abs(_integer_determinant(transform))
+    if n_cells == 0:
+        raise ValueError("Supercell transform matrix is singular")
+    if natoms != n_cells * nbasis:
+        raise ValueError(
+            "Atom count is inconsistent with the primitive basis and supercell"
+        )
 
-    scaled_positions = get_scaled_positions(
-        positions,
-        primitive_cell,
-    )
+    expected_counts = {
+        symbol: count * n_cells for symbol, count in Counter(basis_symbols).items()
+    }
+    actual_counts = Counter(symbols)
+    if actual_counts != expected_counts:
+        raise ValueError(
+            "Chemical composition is inconsistent with the primitive basis "
+            f"and supercell: expected {dict(expected_counts)}, "
+            f"found {dict(actual_counts)}"
+        )
 
-    cell_indices = np.empty((natoms, 3), dtype=np.int32)
-    basis_indices = np.empty(natoms, dtype=np.int32)
+    reduced, reduced_inv, is_orthorhombic = _prepare_mic_cell(primitive_cell)
+    if tolerance >= 0.5 * np.min(np.linalg.norm(reduced, axis=1)):
+        raise ValueError(
+            "Mapping tolerance must be smaller than half the shortest "
+            "primitive lattice translation"
+        )
+    basis_cart = basis @ primitive_cell
+    primitive_inv = np.linalg.inv(primitive_cell)
+
+    grouped_basis: dict[str, list[int]] = {}
+    for basis_idx, sym in enumerate(basis_symbols):
+        grouped_basis.setdefault(sym, []).append(basis_idx)
+    basis_indices_by_symbol = {
+        sym: np.asarray(indices, dtype=np.int64)
+        for sym, indices in grouped_basis.items()
+    }
+    basis_cart_by_symbol = {
+        sym: basis_cart[indices] for sym, indices in basis_indices_by_symbol.items()
+    }
+
+    # Multiplication by the adjugate modulo |det(S)| identifies each
+    # translation's class modulo the rows of the supercell transform S.
+    a, b, c = transform.astype(object)
+    adjugate = np.column_stack((np.cross(b, c), np.cross(c, a), np.cross(a, b)))
+    occupied: set[tuple[int, tuple[int, ...]]] = set()
+
+    cell_indices = np.empty((natoms, 3), dtype=np.int64)
+    basis_indices = np.empty(natoms, dtype=np.int64)
     residuals = np.empty(natoms, dtype=np.float64)
 
-    for atom_index, scaled_position in enumerate(scaled_positions):
-        deltas = scaled_position - basis
-        candidate_cells = np.rint(deltas).astype(np.int32)
+    for atom_index, (position, symbol) in enumerate(zip(positions, symbols)):
+        candidate_indices = basis_indices_by_symbol[symbol]
+        candidate_cart = basis_cart_by_symbol[symbol]
 
-        fractional_residuals = deltas - candidate_cells
-        cartesian_residuals = fractional_residuals @ primitive_cell
-        candidate_residuals = np.linalg.norm(
-            cartesian_residuals,
-            axis=1,
+        deltas = np.require(
+            position - candidate_cart, dtype=np.float64, requirements=("C", "A")
         )
+        images = mic_displacements(
+            deltas, reduced, reduced_inv, is_orthorhombic=is_orthorhombic
+        )
+        distances = np.linalg.norm(images, axis=1)
+        matches = np.flatnonzero(distances <= tolerance)
+        if matches.size != 1:
+            if matches.size == 0:
+                all_deltas = np.require(
+                    position - basis_cart, dtype=np.float64, requirements=("C", "A")
+                )
+                all_images = mic_displacements(
+                    all_deltas, reduced, reduced_inv, is_orthorhombic=is_orthorhombic
+                )
+                all_distances = np.linalg.norm(all_images, axis=1)
+                wrong_species = np.flatnonzero(all_distances <= tolerance)
+                if wrong_species.size > 0:
+                    found = sorted({basis_symbols[int(i)] for i in wrong_species})
+                    raise ValueError(
+                        f"Atom {atom_index} ({symbol}) has no '{symbol}' primitive "
+                        f"site within tolerance {tolerance:.6e}, but matches "
+                        f"site(s) of species {found}"
+                    )
+            raise ValueError(
+                f"Atom {atom_index} ({symbol}) has {matches.size} '{symbol}' "
+                f"primitive sites within tolerance {tolerance:.6e}"
+            )
 
-        basis_index = int(np.argmin(candidate_residuals))
+        local_index = int(matches[0])
+        basis_index = int(candidate_indices[local_index])
 
-        cell_indices[atom_index] = candidate_cells[basis_index]
+        # Recover the periodic translation in the original primitive basis.
+        fractional = (deltas[local_index] - images[local_index]) @ primitive_inv
+        rounded = np.rint(fractional)
+        if not np.allclose(fractional, rounded, rtol=0.0, atol=1e-6):
+            raise ValueError(
+                f"Atom {atom_index} ({symbol}): MIC translation is not integer-valued"
+            )
+        if np.any(rounded < -(2**63)) or np.any(rounded >= 2**63):
+            raise OverflowError(
+                f"Atom {atom_index} ({symbol}): MIC translation exceeds the int64 range"
+            )
+        translation = rounded.astype(np.int64)
+        image_class = tuple((translation.astype(object) @ adjugate) % n_cells)
+        key = (basis_index, image_class)
+        if key in occupied:
+            raise ValueError(
+                f"Atom {atom_index} ({symbol}) maps to an already occupied periodic site"
+            )
+        occupied.add(key)
+
+        cell_indices[atom_index] = translation
         basis_indices[atom_index] = basis_index
-        residuals[atom_index] = candidate_residuals[basis_index]
-
-    maximum_residual = float(residuals.max())
-
-    if maximum_residual > tolerance:
-        raise ValueError(
-            "Unreliable primitive mapping: "
-            f"maximum residual = {maximum_residual:.6e} "
-            f"> {tolerance:.6e}"
-        )
-
-    ncells = natoms // nbasis
-    counts = np.bincount(
-        basis_indices,
-        minlength=nbasis,
-    )
-    expected = np.full(
-        nbasis,
-        ncells,
-        dtype=np.int32,
-    )
-
-    if not np.array_equal(counts, expected):
-        raise ValueError(
-            f"Unexpected basis-site populations: {counts}; expected {expected}"
-        )
+        residuals[atom_index] = distances[local_index]
 
     logger.info(
         f"Mapped {natoms} atoms onto {nbasis} basis sites "
-        f"across {ncells} primitive cells; "
-        f"maximum residual {maximum_residual:.3e}"
+        f"across {n_cells} primitive cells; "
+        f"maximum residual {residuals.max():.3e}"
     )
 
     return (cell_indices, basis_indices), residuals
