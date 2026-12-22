@@ -18,8 +18,7 @@ from numpy.typing import NDArray
 from ..io.parse_alamode import read_alamode_evec
 from ..phonons.phonon_modes import PhononModes
 from ..core.structures import Atoms, Trajectory
-from .cell_mapping import map_atoms_to_primitive
-from .symmetry import get_scaled_positions
+from .symmetry import get_scaled_positions, map_atoms_to_primitive
 
 logger = getLogger(__name__)
 
