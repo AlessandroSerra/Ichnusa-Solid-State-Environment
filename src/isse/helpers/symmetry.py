@@ -201,40 +201,63 @@ def find_primitive_cell(
     return primitive_positions, primitive_cell, primitive_symbols
 
 
+def _integer_determinant(matrix: NDArray[np.int64]) -> int:
+    """Compute the exact determinant of a 3x3 integer matrix."""
+    a, b, c = matrix.tolist()
+
+    return (
+        a[0] * (b[1] * c[2] - b[2] * c[1])
+        - a[1] * (b[0] * c[2] - b[2] * c[0])
+        + a[2] * (b[0] * c[1] - b[1] * c[0])
+    )
+
+
 def _get_supercell_transform_matrix(
     supercell: NDArray[np.float64],
     primitive_cell: NDArray[np.float64],
     tolerance: float = 1e-6,
-) -> NDArray[np.int32]:
+) -> NDArray[np.int64]:
     """
-    Determine the integer supercell relating a primitive cell to a supercell.
+    Determine the integer transformation matrix relating a primitive
+    cell to a supercell.
 
-    The lattice vectors are assumed to be stored by row, according to
+    Lattice vectors are stored as rows, according to
 
-    ``supercell = supercell_supercell @ primitive_cell``.
+    ``supercell = transformation @ primitive_cell``.
 
     Parameters
     ----------
     supercell : numpy.ndarray
-        Simulation-cell supercell with shape ``(3, 3)``.
+        Supercell matrix with shape ``(3, 3)``.
     primitive_cell : numpy.ndarray
-        Primitive-cell supercell with shape ``(3, 3)``.
+        Primitive-cell matrix with shape ``(3, 3)``.
     tolerance : float, optional
-        Absolute tolerance used to verify that the transformation supercell is
-        integer-valued. The default is ``1e-6``.
+        Absolute tolerance used to verify that the transformation
+        matrix is integer-valued. The default is ``1e-6``.
 
     Returns
     -------
     numpy.ndarray
-        Integer supercell supercell with shape ``(3, 3)`` and dtype
-        ``numpy.int32``.
+        Non-singular integer supercell transformation matrix with
+        shape ``(3, 3)`` and dtype ``numpy.int64``.
 
     Raises
     ------
     ValueError
-        If either cell has an invalid shape, the primitive cell is singular,
-        or the simulation cell is not an integer supercell of the primitive
-        cell.
+        If either cell has an invalid shape, the input contains
+        non-finite values, the tolerance is invalid, or the supercell
+        is not related to the primitive cell by a non-singular
+        integer transformation.
+    numpy.linalg.LinAlgError
+        If the primitive cell is singular.
+    OverflowError
+        If the transformation matrix cannot be represented using
+        ``numpy.int64``.
+
+    Notes
+    -----
+    The absolute determinant of the transformation matrix corresponds
+    to the ratio between the supercell and primitive-cell volumes.
     """
     supercell = np.asarray(supercell, dtype=np.float64)
     primitive_cell = np.asarray(primitive_cell, dtype=np.float64)
@@ -247,13 +270,13 @@ def _get_supercell_transform_matrix(
             f"primitive_cell must have shape (3, 3), found {primitive_cell.shape}"
         )
 
-    try:
-        transformation = np.linalg.solve(
-            primitive_cell.T,
-            supercell.T,
-        ).T
-    except np.linalg.LinAlgError as error:
-        raise ValueError("primitive_cell is singular") from error
+    if not np.isfinite(tolerance) or tolerance < 0.0:
+        raise ValueError("tolerance must be finite and non-negative")
+
+    transformation = get_scaled_positions(supercell, primitive_cell)
+
+    if not np.all(np.isfinite(transformation)):
+        raise ValueError("The transformation matrix contains non-finite values")
 
     rounded = np.rint(transformation)
 
@@ -264,10 +287,18 @@ def _get_supercell_transform_matrix(
         atol=tolerance,
     ):
         raise ValueError(
-            "The simulation cell is not an integer supercell\nof the primitive cell"
+            "The simulation cell is not an integer supercell of the primitive cell"
         )
 
-    return np.asarray(rounded, dtype=np.int32)
+    if np.any(rounded < -(2**63)) or np.any(rounded >= 2**63):
+        raise OverflowError("The transformation matrix exceeds the int64 range")
+
+    integer_transformation = np.asarray(rounded, dtype=np.int64)
+
+    if _integer_determinant(integer_transformation) == 0:
+        raise ValueError("The supercell transformation matrix is singular")
+
+    return integer_transformation
 
 
 def _generate_qpoints(
