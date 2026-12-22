@@ -306,120 +306,116 @@ def _get_supercell_transform_matrix(
 
 def _generate_qpoints(
     supercell: NDArray[np.int64],
+    centered: bool = True,
 ) -> NDArray[np.float64]:
     """
-    Generate q-points commensurate with an integer supercell supercell.
+    Generate q-points commensurate with an integer supercell transform matrix.
 
-    For lattice vectors stored by row, the commensurate reduced q-points
-    satisfy
+    For row-stored lattice vectors satisfying ``cell = supercell @ primitive_cell``,
+    the commensurate reduced q-points satisfy
 
-    ``supercell_supercell.T @ q = integer_vector``.
+    ``supercell @ q = integer_vector``.
 
-    The number of distinct q-points is equal to
-
-    ``abs(det(supercell_supercell))``.
+    The number of distinct q-points equals ``abs(det(supercell))``.
 
     Parameters
     ----------
-    supercell_supercell : numpy.ndarray
-        Integer supercell supercell with shape ``(3, 3)``.
+    supercell : numpy.ndarray
+        Supercell transformation matrix with shape ``(3, 3)`` and dtype
+        ``numpy.int64``.
     centered : bool, optional
         If True, return reduced q-point coordinates in ``[-0.5, 0.5)``.
         Otherwise, return them in ``[0, 1)``. The default is True.
-    decimals : int, optional
-        Number of decimal places used when identifying equivalent q-points.
-        The default is 12.
 
     Returns
     -------
     numpy.ndarray
         Commensurate reduced q-point coordinates with shape
-        ``(n_qpoints, 3)``, where
-        ``n_qpoints = abs(det(supercell_supercell))``.
+        ``(n_qpoints, 3)``, where ``n_qpoints = abs(det(supercell))``.
 
     Raises
     ------
+    TypeError
+        If ``supercell`` does not have dtype ``numpy.int64``.
     ValueError
-        If the supercell has an invalid shape, is not integer-valued, is
-        singular, or the expected number of q-points cannot be generated.
+        If ``supercell`` has an invalid shape, is singular, or the expected
+        number of q-points cannot be generated.
     """
 
     if supercell.shape != (3, 3):
-        raise ValueError(
-            f"supercell_supercell must have shape (3, 3), found {supercell.shape}"
-        )
+        raise ValueError(f"supercell must have shape (3, 3), found {supercell.shape}")
+    if supercell.dtype != np.int64:
+        raise TypeError("supercell must have dtype int64")
 
-    rounded = np.rint(supercell)
-
-    if not np.allclose(supercell, rounded, rtol=0.0, atol=0.0):
-        raise ValueError("supercell_supercell must contain integer values")
-
-    supercell = np.asarray(rounded, dtype=np.int64)
-
-    determinant = round(np.linalg.det(supercell))
-    nqpoints = abs(determinant)
-
-    if nqpoints == 0:
-        raise ValueError("supercell_supercell is singular")
-
-    generators = np.linalg.inv(supercell.T)
-
-    zero = np.zeros(3, dtype=np.float64)
-    zero_key: tuple[float, float, float] = (
-        float(zero[0]),
-        float(zero[1]),
-        float(zero[2]),
+    a, b, c = supercell.tolist()
+    # Columns of adjugate(S) satisfy S @ col = det(S) * e_i.
+    g0 = (
+        b[1] * c[2] - b[2] * c[1],
+        b[2] * c[0] - b[0] * c[2],
+        b[0] * c[1] - b[1] * c[0],
+    )
+    g1 = (
+        c[1] * a[2] - c[2] * a[1],
+        c[2] * a[0] - c[0] * a[2],
+        c[0] * a[1] - c[1] * a[0],
+    )
+    g2 = (
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
     )
 
-    qpoints_by_key: dict[
-        tuple[float, float, float],
-        NDArray[np.float64],
-    ] = {zero_key: zero}
+    determinant = a[0] * g0[0] + a[1] * g0[1] + a[2] * g0[2]
+    nqpoints = abs(determinant)
+    if nqpoints == 0:
+        raise ValueError("supercell is singular")
 
-    pending = deque([zero])
+    generators = tuple(
+        (g[0] % nqpoints, g[1] % nqpoints, g[2] % nqpoints) for g in (g0, g1, g2)
+    )
+
+    zero = (0, 0, 0)
+    visited: set[tuple[int, int, int]] = {zero}
+    pending: deque[tuple[int, int, int]] = deque([zero])
 
     while pending:
-        qpoint = pending.popleft()
-
-        for generator in generators.T:
-            candidate = (qpoint + generator) % 1.0
-            candidate = np.round(candidate, decimals=10)
-            candidate %= 1.0
-
-            key: tuple[float, float, float] = (
-                float(candidate[0]),
-                float(candidate[1]),
-                float(candidate[2]),
+        q0, q1, q2 = pending.popleft()
+        for d0, d1, d2 in generators:
+            cand = (
+                (q0 + d0) % nqpoints,
+                (q1 + d1) % nqpoints,
+                (q2 + d2) % nqpoints,
             )
-            if key not in qpoints_by_key:
-                qpoints_by_key[key] = candidate
-                pending.append(candidate)
+            if cand not in visited:
+                visited.add(cand)
+                pending.append(cand)
 
-    if len(qpoints_by_key) != nqpoints:
+    if len(visited) != nqpoints:
         raise ValueError(
             "Failed to generate the expected number of q-points: "
-            f"found {len(qpoints_by_key)}, expected {nqpoints}"
+            f"found {len(visited)}, expected {nqpoints}"
         )
 
-    qpoints = np.asarray(
-        list(qpoints_by_key.values()),
+    if centered:
+        # Exact integer mapping from [0, N) to [-N/2, N/2) -> [-0.5, 0.5).
+        integer_qpoints = [
+            tuple(m - nqpoints if 2 * m >= nqpoints else m for m in pt)
+            for pt in visited
+        ]
+    else:
+        integer_qpoints = list(visited)
+
+    integer_qpoints.sort()
+
+    qpoints = np.array(
+        [
+            [m0 / nqpoints, m1 / nqpoints, m2 / nqpoints]
+            for m0, m1, m2 in integer_qpoints
+        ],
         dtype=np.float64,
     )
-    qpoints_centered = (qpoints + 0.5) % 1.0 - 0.5
-    qpoints_centered = np.round(qpoints_centered, decimals=10)
 
-    order = np.lexsort(
-        (
-            qpoints_centered[:, 2],
-            qpoints_centered[:, 1],
-            qpoints_centered[:, 0],
-        )
-    )
-
-    return np.ascontiguousarray(
-        qpoints_centered[order],
-        dtype=np.float64,
-    )
+    return np.ascontiguousarray(qpoints, dtype=np.float64)
 
 
 def map_atoms_to_primitive(
