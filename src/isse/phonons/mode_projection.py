@@ -18,7 +18,8 @@ from numpy.typing import NDArray
 from ..io.parse_alamode import read_alamode_evec
 from ..phonons.phonon_modes import PhononModes
 from ..core.structures import Atoms, Trajectory
-from .symmetry import get_scaled_positions, map_atoms_to_primitive
+from ..helpers.geometry import get_scaled_positions
+from ..helpers.symmetry import map_atoms_to_primitive
 
 logger = getLogger(__name__)
 
@@ -269,9 +270,12 @@ def _project_vectors(
         qpoints = modes.qpoints
         eigenvectors = modes.eigenvectors
         mapping_results, mapping_residuals = map_atoms_to_primitive(
-            reference_atoms,
+            positions=reference_atoms.positions,
+            cell=reference_atoms.cell,
             primitive_cell=primitive.cell,
-            basis=get_scaled_positions(primitive),
+            basis=get_scaled_positions(primitive.positions, primitive.cell),
+            symbols=reference_atoms.symbols,
+            basis_symbols=primitive.symbols,
         )
         transform = reference_atoms.cell @ np.linalg.inv(primitive.cell)
         if not np.allclose(transform, np.rint(transform), atol=1e-6, rtol=0):

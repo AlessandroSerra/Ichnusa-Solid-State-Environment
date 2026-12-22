@@ -243,15 +243,15 @@ class ProjectionTests(unittest.TestCase):
         r = project_velocities([ref], ref, modes, return_complex=True)
         np.testing.assert_allclose(r[4][0, 0], [8, 10, 12, 1, 2, 3])
         ref.symbols = ["He", "H"]
-        with self.assertRaisesRegex(ValueError, "Mapped species"):
+        with self.assertRaisesRegex(ValueError, "matches site.* of species"):
             project_velocities([ref], ref, modes)
 
     def test_mapping_validation(self):
         self.reference.positions[0, 0] = 0.1
-        with self.assertRaisesRegex(ValueError, "mapping"):
+        with self.assertRaisesRegex(ValueError, "0 'H' primitive sites within tolerance"):
             self.project()
         self.reference.positions[0, 0] = 1
-        with self.assertRaisesRegex(ValueError, "Duplicate"):
+        with self.assertRaisesRegex(ValueError, "already occupied periodic site"):
             self.project()
 
     def test_noncommensurate_and_duplicate_q(self):
