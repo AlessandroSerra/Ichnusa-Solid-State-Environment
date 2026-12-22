@@ -9,10 +9,10 @@ assumes periodicity along all three lattice vectors.
 The two entry points are in [`isse.helpers.geometry`](../src/isse/helpers/geometry.py).
 
 ```python
-from isse.helpers.geometry import dist_mic, displacements_mic
+from isse.helpers.geometry import pairwise_displacements_mic, pairwise_distances_mic
 
-distances = dist_mic(positions, cell)
-vectors, reduced_cell = displacements_mic(
+distances = pairwise_distances_mic(positions, cell)
+vectors, reduced_cell = pairwise_displacements_mic(
     positions, cell, return_reduced_cell=True
 )
 ```
@@ -25,8 +25,8 @@ vectors, reduced_cell = displacements_mic(
 - `cell` has shape `(3, 3)`, stores lattice vectors by row, and must be finite
   and numerically full rank. Cartesian and fractional coordinates satisfy
   `cartesian = fractional @ cell`.
-- `dist_mic` returns a symmetric `float64` array of shape `(N, N)`.
-  `displacements_mic` returns an antisymmetric `float64` array of shape
+- `pairwise_distances_mic` returns a symmetric `float64` array of shape `(N, N)`.
+  `pairwise_displacements_mic` returns an antisymmetric `float64` array of shape
   `(N, N, 3)`, with `vectors[i, j]` pointing from particle `j` to particle
   `i` through the selected periodic image. Both diagonals are zero and both
   outputs use the units of the input positions and cell.
@@ -35,8 +35,8 @@ vectors, reduced_cell = displacements_mic(
 
 Both results use quadratic storage in the number of particles. The vector
 array contains three times as many elements as the distance matrix. The phonon
-projections currently use the separate displacement helper in
-[`periodic.py`](../src/isse/helpers/periodic.py).
+projections use `minimum_image_displacements` in
+[`isse.helpers.geometry`](../src/isse/helpers/geometry.py) instead of building a pairwise matrix.
 
 ## Image selection
 
@@ -72,20 +72,21 @@ negative for the reverse pair.
 ## Python and C++ boundary
 
 Both Python entry points make one [nanobind call](../cpp/bindings/mic_kernel.cpp)
-per matrix. `dist_mic` calls `pairwise_mic_distances` for the scalar matrix,
-and `displacements_mic` calls `pairwise_mic_displacements` for the vector array.
+per matrix. `pairwise_distances_mic` calls `mic_pairwise_distances` for the
+scalar matrix, and `pairwise_displacements_mic` calls `mic_pairwise_displacements`
+for the vector array.
 Both pair loops run in C++ and call the
 [same vector kernel](../cpp/helpers/mic_kernel.cpp) directly.
-The `minimum_image_displacement` binding exposes that kernel for a single
-displacement.
+The `mic_displacements` binding exposes that kernel for a batch of displacement
+vectors without constructing a pairwise matrix.
 
 Python prepares the reduced cell and its inverse in either case. The C++
 kernel operates on fixed-size vectors and matrices using the standard library
 and has no direct BLAS, LAPACK, or Accelerate dependency. The low-level
 bindings validate the expected shapes, dtype, contiguity, and alignment.
 
-Importing `isse.helpers.geometry` requires both native batch bindings. If the
-extension or either binding is unavailable, the import fails with the original
+Importing `isse.helpers.geometry` requires all three MIC bindings. If the
+extension or any binding is unavailable, the import fails with the original
 import error.
 
 ### Position dtype and layout
@@ -109,8 +110,8 @@ does not satisfy those requirements. A construction-time dtype guarantee in
 
 ## Local benchmark
 
-The figures below compare the previous per-pair path for `dist_mic` with its
-current native batch. Both paths include cell preparation and
+The figures below compare the previous per-pair distance calculation with the
+current native batch used by `pairwise_distances_mic`. Both paths include cell preparation and
 matrix allocation. The benchmark used synthetic positions, one warm-up per
 variant, and seven timed calls in randomized order on macOS arm64 with Python
 3.14.10 and NumPy 2.4.6.

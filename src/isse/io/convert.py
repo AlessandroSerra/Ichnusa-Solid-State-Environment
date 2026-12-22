@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ..helpers.periodic import wrap_positions
+from ..helpers.geometry import wrap_positions
 from .parse_gpumd import parse_gpumd_dump
 from .parse_lammps import parse_lammps
 from .parse_vasp import parse_poscar

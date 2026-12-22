@@ -4,10 +4,11 @@ import numpy as np
 import pytest
 
 from isse._cpp import mic_displacements
+from isse.helpers import minimum_image_distances, unwrap_positions
 from isse.helpers.geometry import (
     _is_orthorhombic,
-    displacements_mic,
-    dist_mic,
+    pairwise_displacements_mic,
+    pairwise_distances_mic,
 )
 from isse.helpers.minkowski_reduce import minkowski_reduce
 
@@ -29,23 +30,23 @@ def _reduced_cell(cell):
     return reduced, np.linalg.inv(reduced)
 
 
-def test_dist_mic_in_hexagonal_cell():
+def test_pairwise_distances_mic_in_hexagonal_cell():
     cell = np.array([[1, 0, 0], [-0.5, np.sqrt(3) / 2, 0], [0, 0, 2]])
     displacement = np.array([0.49, -0.48, 0]) @ cell
     expected = np.linalg.norm(displacement - cell[0])
     positions = np.array([displacement, np.zeros(3)])
 
     np.testing.assert_allclose(
-        dist_mic(positions, cell), [[0, expected], [expected, 0]]
+        pairwise_distances_mic(positions, cell), [[0, expected], [expected, 0]]
     )
 
 
-def test_dist_mic_returns_symmetric_matrix_and_optional_reduced_cell():
+def test_pairwise_distances_mic_returns_symmetric_matrix_and_optional_reduced_cell():
     cell = 10 * np.eye(3)
     positions = np.array([[0, 0, 0], [9, 0, 0], [2, 0, 0]], dtype=np.float64)
     expected = np.array([[0, 1, 2], [1, 0, 3], [2, 3, 0]], dtype=np.float64)
 
-    distances, reduced = dist_mic(positions, cell, return_reduced_cell=True)
+    distances, reduced = pairwise_distances_mic(positions, cell, return_reduced_cell=True)
 
     np.testing.assert_allclose(distances, expected)
     np.testing.assert_array_equal(reduced, minkowski_reduce(cell)[0])
@@ -122,7 +123,7 @@ def test_mic_displacements_preserves_order_and_handles_small_batches():
     assert empty.shape == (0, 3)
 
 
-def test_mic_displacements_norms_match_dist_mic():
+def test_mic_displacements_norms_match_pairwise_distances_mic():
     cell = np.array([[2, 0, 0], [0.7, 1.9, 0], [0.4, 0.3, 2.5]])
     reduced, reduced_inv = _reduced_cell(cell)
     rng = np.random.default_rng(1)
@@ -135,34 +136,34 @@ def test_mic_displacements_norms_match_dist_mic():
 
     np.testing.assert_allclose(
         np.linalg.norm(result, axis=1).reshape(20, 20),
-        dist_mic(positions, cell),
+        pairwise_distances_mic(positions, cell),
         atol=1e-12,
     )
 
 
-def test_dist_mic_accepts_strided_and_empty_positions():
+def test_pairwise_distances_mic_accepts_strided_and_empty_positions():
     cell = 10 * np.eye(3)
     padded = np.array([[0, 0, 0, 0, 0, 0], [9, 0, 0, 0, 0, 0]], dtype=np.float64)
     positions = padded[:, ::2]
 
-    np.testing.assert_allclose(dist_mic(positions, cell), [[0, 1], [1, 0]])
-    assert dist_mic(positions[:0], cell).shape == (0, 0)
+    np.testing.assert_allclose(pairwise_distances_mic(positions, cell), [[0, 1], [1, 0]])
+    assert pairwise_distances_mic(positions[:0], cell).shape == (0, 0)
 
 
-def test_displacements_mic_in_anisotropic_cell():
+def test_pairwise_displacements_mic_in_anisotropic_cell():
     cell = np.array([[1.0, 0, 0], [4, 1e9, 0], [0, 0, 1e9]])
     positions = np.array([0.4 * cell[1], np.zeros(3)])
 
-    vectors = displacements_mic(positions, cell)
+    vectors = pairwise_displacements_mic(positions, cell)
 
     np.testing.assert_allclose(vectors[0, 1], [-0.4, 4e8, 0], rtol=0, atol=1e-12)
     np.testing.assert_array_equal(vectors, -vectors.swapaxes(0, 1))
     np.testing.assert_allclose(
-        np.linalg.norm(vectors, axis=-1), dist_mic(positions, cell)
+        np.linalg.norm(vectors, axis=-1), pairwise_distances_mic(positions, cell)
     )
 
 
-@pytest.mark.parametrize("function", [dist_mic, displacements_mic])
+@pytest.mark.parametrize("function", [pairwise_distances_mic, pairwise_displacements_mic])
 def test_mic_rejects_non_float64_inputs(function):
     positions = np.zeros((2, 3))
     cell = np.eye(3)
@@ -171,3 +172,32 @@ def test_mic_rejects_non_float64_inputs(function):
         function(positions.astype(np.float32), cell)
     with pytest.raises(TypeError, match="float64"):
         function(positions, cell.astype(np.float32))
+
+
+def test_minimum_image_distances_preserves_batch_shape_in_skewed_cell():
+    cell = np.array([[1, 0, 0], [-0.5, np.sqrt(3) / 2, 0], [0, 0, 2]])
+    displacement = np.array([0.49, -0.48, 0]) @ cell
+    expected = np.linalg.norm(displacement - cell[0])
+    displacements = np.array([[displacement, cell[2]], [-displacement, cell[0]]])
+
+    np.testing.assert_allclose(
+        minimum_image_distances(displacements, cell),
+        [[expected, 0], [expected, 0]],
+        atol=1e-14,
+    )
+    distance = minimum_image_distances(displacement, cell)
+    assert np.isscalar(distance)
+    assert distance == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("changing_cell", [False, True])
+def test_unwrap_positions_uses_the_instantaneous_cell(changing_cell):
+    cell = 10.0 * np.eye(3)
+    lengths = np.array([10.0, 12.0, 14.0]) if changing_cell else np.full(3, 10.0)
+    cells = lengths[:, None, None] * np.eye(3) if changing_cell else cell
+    wrapped = np.zeros((3, 1, 3))
+    wrapped[:, 0, 0] = np.array([0.9, 0.1, 0.3]) * lengths
+    expected = np.zeros_like(wrapped)
+    expected[:, 0, 0] = np.array([0.9, 1.1, 1.3]) * lengths
+
+    np.testing.assert_allclose(unwrap_positions(wrapped, cells), expected)
