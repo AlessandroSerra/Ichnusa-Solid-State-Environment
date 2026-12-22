@@ -258,6 +258,8 @@ def _get_supercell_transform_matrix(
     -----
     The absolute determinant of the transformation matrix corresponds
     to the ratio between the supercell and primitive-cell volumes.
+    The determinant is computed exactly using Python integers to avoid
+    floating-point rounding errors and fixed-width integer overflow.
     """
     supercell = np.asarray(supercell, dtype=np.float64)
     primitive_cell = np.asarray(primitive_cell, dtype=np.float64)
