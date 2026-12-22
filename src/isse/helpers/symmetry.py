@@ -1,138 +1,204 @@
-"""Symmetry operations to find scaled positions, find the primitive cell, ..."""
+"""Symmetry and crystallographic operations for periodic systems."""
 
 from __future__ import annotations
 
 import logging
 from collections import deque
-from typing import cast
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 from numpy.typing import NDArray
+from spglib import standardize_cell
 
-from ..core.structures import Atoms
 from .geometry import get_scaled_positions
+
+if TYPE_CHECKING:
+    from spglib import SpgCell
+
+try:
+    from spglib.error import SpglibError
+
+    _SpglibError: type[Exception] = SpglibError
+
+except ImportError:
+
+    class _SpglibErrorFallback(Exception):
+        """Compatibility placeholder for older spglib versions."""
+
+    _SpglibError = _SpglibErrorFallback
+
 
 logger = logging.getLogger(__name__)
 
 
 def find_primitive_cell(
-    atoms: Atoms,
+    positions: NDArray[np.float64],
+    cell: NDArray[np.float64],
+    symbols: Sequence[str],
     tolerance: float = 1e-5,
-) -> Atoms:
+    *,
+    idealize: bool = False,
+) -> tuple[NDArray[np.float64], NDArray[np.float64], list[str]]:
     """
     Determine the primitive cell of an atomistic configuration using spglib.
 
     Parameters
     ----------
-    atoms : Atoms
-        Atomistic configuration containing Cartesian positions, cell vectors,
-        and chemical symbols.
+    positions : numpy.ndarray
+        Cartesian atomic positions with shape ``(N, 3)``.
+    cell : numpy.ndarray
+        Simulation cell with shape ``(3, 3)``, with lattice vectors
+        stored as rows.
+    symbols : sequence of str
+        Chemical symbols associated with the atomic positions.
     tolerance : float, optional
-        Symmetry-search tolerance in Cartesian distance units. The default is
-        ``1e-5``.
+        Symmetry-search tolerance in Cartesian distance units.
+        The default is ``1e-5``.
+    idealize : bool, optional
+        Whether to idealize the lattice vectors and atomic positions
+        according to the detected crystal symmetry. The default is
+        ``False``, which preserves the Cartesian orientation of
+        the input structure.
 
     Returns
     -------
-    primitive_cell : numpy.ndarray
-        Primitive-cell matrix with shape ``(3, 3)``.
     primitive_positions : numpy.ndarray
-        Atomic positions in scaled coordinates relative to the primitive cell,
-        with shape ``(n_primitive_atoms, 3)``.
-    primitive_numbers : numpy.ndarray
-        Integer species identifiers for the atoms in the primitive cell, with
-        shape ``(n_primitive_atoms,)``.
+        Cartesian atomic positions in the primitive cell with shape
+        ``(N_prim, 3)`` and dtype ``float64``.
+    primitive_cell : numpy.ndarray
+        Primitive-cell matrix with shape ``(3, 3)`` and dtype
+        ``float64``, with lattice vectors stored as rows.
+    primitive_symbols : list of str
+        Chemical symbols of the atoms in the primitive cell.
 
     Raises
     ------
-    ImportError
-        If spglib is not available
     ValueError
-        If spglib cannot determine a primitive cell.
+        If the input shapes are invalid, the input contains non-finite
+        values, the number of symbols does not match the number of
+        positions, the tolerance is invalid, or spglib cannot determine
+        a primitive cell.
+    numpy.linalg.LinAlgError
+        If the simulation cell is singular.
+
+    Notes
+    -----
+    With ``idealize=False``, no symmetry-based idealization is
+    performed, and the Cartesian orientation of the input lattice
+    is preserved. The input and primitive cells are expected to be
+    related by an integer transformation within numerical accuracy.
+
+    Atomic ordering and the choice of origin may differ from those
+    of the input structure. Correspondence between atomic sites
+    should account for periodic translations, possible origin shifts,
+    and numerical tolerances.
+
+    With ``idealize=True``, lattice vectors and atomic positions
+    may be modified according to the detected symmetry. The Cartesian
+    orientation may also change, so the returned positions should not
+    be compared directly with the input positions without accounting
+    for the corresponding transformations.
+
+    If the input structure is already primitive, the corresponding
+    primitive representation is returned without raising an exception.
+
+    The returned positions are expressed in Cartesian coordinates.
     """
 
-    try:
-        from spglib import SpgCell, find_primitive
-    except ImportError as error:
-        raise ImportError("spglib is required to find the primitive cell") from error
+    positions = np.asarray(positions, dtype=np.float64)
+    cell = np.asarray(cell, dtype=np.float64)
 
-    symbols = atoms.symbols
-    cell = atoms.cell
-    positions = atoms.positions
+    if positions.ndim != 2 or positions.shape[1] != 3:
+        raise ValueError(f"positions must have shape (N, 3), found {positions.shape}")
 
-    if symbols is None:
-        raise ValueError("Chemical symbols must be specified")
+    if positions.shape[0] == 0:
+        raise ValueError("positions must contain at least one atom")
 
-    if positions is None:
-        raise ValueError("Atomic positions must be specified")
+    if cell.shape != (3, 3):
+        raise ValueError(f"cell must have shape (3, 3), found {cell.shape}")
 
-    if cell is None or cell.shape != (3, 3):
-        raise ValueError("Cell is absent or invalid")
+    if len(symbols) != positions.shape[0]:
+        raise ValueError("The number of symbols must match the number of positions")
+
+    if not np.isfinite(tolerance) or tolerance <= 0.0:
+        raise ValueError("tolerance must be finite and strictly positive")
 
     scaled_positions = get_scaled_positions(positions, cell)
 
+    # Map chemical species to integer identifiers required by spglib.
     symbol_to_number = {
         symbol: index for index, symbol in enumerate(dict.fromkeys(symbols), start=1)
     }
 
-    # spglib needs different numbers for different chemical species
     numbers = np.array(
         [symbol_to_number[symbol] for symbol in symbols],
         dtype=np.int32,
     )
+
     spglib_cell = cast(
-        SpgCell,
+        "SpgCell",
         (cell, scaled_positions, numbers),
     )
 
     logger.info(
-        f"Searching for primitive cell from {len(numbers)} atoms "
-        f"with tolerance {tolerance:.3e}"
+        "Searching for primitive cell from %d atoms with tolerance %.3e (idealize=%s)",
+        len(numbers),
+        tolerance,
+        idealize,
     )
 
-    primitive = find_primitive(
-        spglib_cell,
-        symprec=tolerance,
-    )
+    try:
+        primitive = standardize_cell(
+            spglib_cell,
+            to_primitive=True,
+            no_idealize=not idealize,
+            symprec=tolerance,
+        )
+    except _SpglibError as error:
+        raise ValueError("spglib could not determine a primitive cell") from error
 
     if primitive is None:
         raise ValueError("spglib could not determine a primitive cell")
 
-    primitive_cell, primitive_positions, primitive_numbers = primitive
+    primitive_cell, primitive_scaled_positions, primitive_numbers = primitive
 
+    # Recover the original chemical symbols.
     number_to_symbol = {number: symbol for symbol, number in symbol_to_number.items()}
+
     primitive_symbols = [number_to_symbol[int(number)] for number in primitive_numbers]
 
     primitive_cell = np.asarray(primitive_cell, dtype=np.float64)
-    primitive_positions = np.asarray(primitive_positions, dtype=np.float64)
 
-    primitive_cartesian_positions = primitive_positions @ primitive_cell
+    primitive_positions = (
+        np.asarray(primitive_scaled_positions, dtype=np.float64) @ primitive_cell
+    )
 
     starting_volume = abs(np.linalg.det(cell))
     primitive_volume = abs(np.linalg.det(primitive_cell))
 
     logger.debug(
-        f"Input cell volume: {primitive_volume:.8f}; "
-        f"primitive cell volume: {primitive_volume:.8f}"
+        "Input cell volume: %.8f; primitive cell volume: %.8f",
+        starting_volume,
+        primitive_volume,
     )
-
-    if np.isclose(primitive_volume, starting_volume, rtol=1e-8, atol=0.0):
-        raise ValueError(
-            "No smaller primitive cell was found.\n"
-            "The input structure may already be primitive or\n"
-            "may not retain sufficient symmetry."
-        )
 
     logger.info(
-        f"Primitive cell found: {len(numbers)} -> "
-        f"{len(primitive_numbers)} atoms, "
-        f"volume reduction {starting_volume / primitive_volume:.6f}"
+        "Primitive cell found: %d -> %d atoms, volume reduction factor: %.6f",
+        len(numbers),
+        len(primitive_numbers),
+        starting_volume / primitive_volume,
     )
-    return Atoms(
-        symbols=primitive_symbols,
-        cell=primitive_cell,
-        positions=primitive_cartesian_positions,
-        info=atoms.info.copy(),
-    )
+
+    if len(primitive_numbers) == len(numbers):
+        logger.info(
+            "No cell reduction was performed. "
+            "The input may already be primitive, or its translational "
+            "symmetry may not be detected within tolerance %.3e.",
+            tolerance,
+        )
+
+    return primitive_positions, primitive_cell, primitive_symbols
 
 
 def _get_supercell_transform_matrix(
