@@ -10,7 +10,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ..helpers.geometry import minimum_image_displacements
-from ..helpers.mode_projection import _iter_validated_frames, _project_vectors
+from .mode_projection import _iter_validated_frames, _project_vectors
 from .phonon_modes import PhononModes
 from ..core.structures import Atoms, Trajectory
 
