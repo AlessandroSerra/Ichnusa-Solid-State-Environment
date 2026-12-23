@@ -31,7 +31,7 @@ nanobind_add_module(_cpp NB_STATIC
     analysis/compute_rdf.cpp
 )
 
-target_link_libraries(_cpp PRIVATE gpumd_parser)
+target_link_libraries(_cpp PRIVATE extxyz_parser)
 target_link_libraries(_cpp PRIVATE mic_kernel)
 target_link_libraries(_cpp PRIVATE Threads::Threads)
 
@@ -45,5 +45,5 @@ if(ISSE_BUILD_BENCHMARKS)
   add_executable(benchmark_parser
     ${CMAKE_CURRENT_SOURCE_DIR}/../benchmarks/benchmark_parser.cpp
   )
-  target_link_libraries(benchmark_parser PRIVATE gpumd_parser)
+  target_link_libraries(benchmark_parser PRIVATE extxyz_parser)
 endif()

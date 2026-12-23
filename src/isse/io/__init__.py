@@ -2,22 +2,25 @@
 
 from __future__ import annotations
 
-from .parse_alamode import read_alamode_evec
-from .parse_gpumd import parse_gpumd_dump
-from .parse_lammps import parse_lammps, parse_lammps_data, parse_lammps_dump
-from .parse_vasp import parse_poscar
-from .write_gpumddump import write_gpumd_dump
+from .dispatcher import read, write
+from .read_alamode import read_alamode_evec
+from .read_extxyz import read_extxyz
+from .read_lammps import parse_lammps, parse_lammps_data, parse_lammps_dump
+from .read_vasp import parse_poscar
+from .write_extxyz import write_extxyz
 from .write_lammps import write_lammps_data, write_lammps_dump
 from .write_vasp import write_poscar
 
 __all__ = [
-    "parse_gpumd_dump",
     "parse_lammps",
     "parse_lammps_data",
     "parse_lammps_dump",
     "parse_poscar",
+    "read",
     "read_alamode_evec",
-    "write_gpumd_dump",
+    "read_extxyz",
+    "write",
+    "write_extxyz",
     "write_lammps_data",
     "write_lammps_dump",
     "write_poscar",

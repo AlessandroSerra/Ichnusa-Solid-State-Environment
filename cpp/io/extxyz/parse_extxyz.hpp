@@ -8,7 +8,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace isse::io::gpumd {
+namespace isse::io::extxyz {
 
 struct TrajectoryIndex {
   std::vector<std::streampos> offsets;
@@ -31,6 +31,7 @@ struct FrameHeader {
   std::array<double, 9> cell;
   PropertiesLayout layout;
   std::optional<double> timestep;
+  std::optional<std::array<bool, 3>> pbc;
 };
 
 struct FrameData {
@@ -50,4 +51,4 @@ std::vector<FrameData> read_frames(const std::string &filename,
                                    const std::vector<std::streampos> &offsets,
                                    std::size_t n_threads = 1);
 
-} // namespace isse::io::gpumd
+} // namespace isse::io::extxyz

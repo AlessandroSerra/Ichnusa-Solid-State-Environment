@@ -1,18 +1,18 @@
-add_library(gpumd_parser STATIC parse_gpumd.cpp)
-target_compile_features(gpumd_parser PUBLIC cxx_std_20)
+add_library(extxyz_parser STATIC parse_extxyz.cpp)
+target_compile_features(extxyz_parser PUBLIC cxx_std_20)
 find_package(Threads REQUIRED)
-target_link_libraries(gpumd_parser PRIVATE FastFloat::fast_float Threads::Threads)
+target_link_libraries(extxyz_parser PRIVATE FastFloat::fast_float Threads::Threads)
 
-target_include_directories(gpumd_parser PUBLIC
+target_include_directories(extxyz_parser PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
-set_target_properties(gpumd_parser PROPERTIES
+set_target_properties(extxyz_parser PROPERTIES
     POSITION_INDEPENDENT_CODE ON
 )
 
 if(MSVC)
-  target_compile_options(gpumd_parser PRIVATE /W4)
+  target_compile_options(extxyz_parser PRIVATE /W4)
 else()
-  target_compile_options(gpumd_parser PRIVATE -Wall -Wextra)
+  target_compile_options(extxyz_parser PRIVATE -Wall -Wextra)
 endif()

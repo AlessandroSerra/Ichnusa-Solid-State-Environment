@@ -1,6 +1,6 @@
 from time import perf_counter
 from pathlib import Path
-from isse.io import parse_gpumd_dump
+from isse.io import read_extxyz
 
 
 def benchmark(func):
@@ -13,11 +13,11 @@ def benchmark(func):
 filename = Path(__file__).resolve().parent / "traj2ps.xyz"
 
 # Warm-up
-trajectory = parse_gpumd_dump(filename)
+trajectory = read_extxyz(filename)
 frame = trajectory[0]
 
 # Indexing
-trajectory, elapsed_index = benchmark(lambda: parse_gpumd_dump(filename))
+trajectory, elapsed_index = benchmark(lambda: read_extxyz(filename))
 
 # Single frame
 frame, elapsed_read = benchmark(lambda: trajectory[0])

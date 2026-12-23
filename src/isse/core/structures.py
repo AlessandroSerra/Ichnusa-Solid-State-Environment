@@ -18,6 +18,8 @@ class Atoms:
 
     Parameters
     ----------
+    pbc: list[bool]
+        Simulation periodic boundary conditions.
     symbols : list[str]
         Chemical symbols of the atoms.
     cell : NDArray[np.float64]
@@ -68,6 +70,7 @@ class Atoms:
     velocities: NDArray[np.float64] | None = None
     masses: NDArray[np.float64] | None = None
     forces: NDArray[np.float64] | None = None
+    pbc: list[bool] | None = None
     arrays: dict[str, np.ndarray] = field(default_factory=dict)
     info: dict[str, str] = field(default_factory=dict)
 

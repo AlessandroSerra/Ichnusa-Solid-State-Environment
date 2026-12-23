@@ -103,7 +103,7 @@ raise an error rather than leaving uninitialized eigenvectors.
 ```python
 import anphon
 from isse import PhononModes, project_velocities
-from isse.io import parse_gpumd_dump, parse_poscar
+from isse.io import read_extxyz, parse_poscar
 
 ph = anphon.Phonon("harmonic.h5")
 primitive = parse_poscar("source_ordered_primitive.POSCAR")
@@ -117,7 +117,7 @@ modes = PhononModes.from_anphon(
     source_order_confirmed=True,
 )
 reference = parse_poscar("supercell.POSCAR")
-trajectory = parse_gpumd_dump("production.xyz")
+trajectory = read_extxyz("production.xyz")
 q, qdot2, norms, deficits, qdot = project_velocities(
     trajectory, reference, modes=modes,
     parseval_tolerance=None,  # Gamma is incomplete for a multi-cell supercell

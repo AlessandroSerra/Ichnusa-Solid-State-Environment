@@ -16,9 +16,9 @@
 #include <unordered_map>
 #include <vector>
 
-#include "parse_gpumd.hpp"
+#include "parse_extxyz.hpp"
 
-namespace isse::io::gpumd {
+namespace isse::io::extxyz {
 
 namespace {
 
@@ -103,6 +103,19 @@ double string_to_double(std::string_view str) {
   return converted;
 }
 
+bool string_to_bool(std::string_view str) {
+  if (str.empty()) {
+    throw std::invalid_argument("Empty boolean field");
+  }
+  if (str == "T") {
+    return true;
+  } else if (str == "F") {
+    return false;
+  } else {
+    throw std::invalid_argument("Invalid character in PBC field");
+  }
+}
+
 std::string_view next_token(std::string_view &remaining) {
   while (!remaining.empty() &&
          std::isspace(static_cast<unsigned char>(remaining.front()))) {
@@ -180,10 +193,22 @@ std::vector<std::string> tokenize_header(const std::string &header) {
   }
 
   if (inside_quotes) {
-    throw std::invalid_argument("Unclosed quotation mark in GPUMD header");
+    throw std::invalid_argument("Unclosed quotation mark in ExtXYZ header");
   }
 
   return tokens;
+}
+
+std::array<bool, 3> parse_pbc(std::string_view pbc) {
+  std::array<bool, 3> pbc_values;
+
+  for (auto &v : pbc_values) {
+    v = string_to_bool(next_token(pbc));
+  }
+  if (!next_token(pbc).empty()) {
+    throw std::invalid_argument("Unexpected values in PBC field");
+  }
+  return pbc_values;
 }
 
 std::array<double, 9> parse_lattice(std::string_view lattice) {
@@ -209,7 +234,7 @@ parse_header(const std::string &header) {
     std::size_t pos = v.find('=');
 
     if (pos == std::string::npos || pos == 0) {
-      throw std::invalid_argument("GPUMD header without equal sign");
+      throw std::invalid_argument("ExtXYZ header without equal sign");
     }
 
     std::string key = v.substr(0, pos);
@@ -230,7 +255,7 @@ FrameHeader parse_frame_header(int n_atoms, const std::string &header) {
 
   if (fields.count("Lattice") == 0 || fields.count("Properties") == 0) {
     throw std::invalid_argument(
-        "Cannot parse GPUMD dump without Properties or Lattice field");
+        "Cannot parse ExtXYZ file without Properties or Lattice field");
   }
 
   FrameHeader frame;
@@ -263,6 +288,9 @@ FrameHeader parse_frame_header(int n_atoms, const std::string &header) {
   if (fields.count("Time") != 0) {
     frame.timestep = string_to_double(fields.at("Time"));
   }
+  if (fields.count("pbc") != 0) {
+    frame.pbc = parse_pbc(fields.at("pbc"));
+  }
 
   return frame;
 }
@@ -282,7 +310,7 @@ FrameData read_frame(std::istream &file, std::streampos offset) {
 
   if (!std::getline(file, line)) {
     if (file.bad() || !file.eof()) {
-      throw std::ios_base::failure("Unable to read GPUMD file");
+      throw std::ios_base::failure("Unable to read ExtXYZ file");
     }
 
     throw std::invalid_argument("Unable to read atom count");
@@ -292,7 +320,7 @@ FrameData read_frame(std::istream &file, std::streampos offset) {
 
   if (!std::getline(file, line)) {
     if (file.bad() || !file.eof()) {
-      throw std::ios_base::failure("Unable to read GPUMD file");
+      throw std::ios_base::failure("Unable to read ExtXYZ file");
     }
 
     throw std::invalid_argument("Unable to read frame header");
@@ -389,10 +417,10 @@ FrameData read_frame(std::istream &file, std::streampos offset) {
   for (std::size_t i = 0; i < n; ++i) {
     if (!std::getline(file, line)) {
       if (file.bad() || !file.eof()) {
-        throw std::ios_base::failure("Unable to read GPUMD file");
+        throw std::ios_base::failure("Unable to read ExtXYZ file");
       }
 
-      throw std::invalid_argument("Incomplete GPUMD frame");
+      throw std::invalid_argument("Incomplete ExtXYZ frame");
     }
 
     std::string_view remaining(line);
@@ -474,11 +502,11 @@ TrajectoryIndex index_frames(const std::string &filename) {
       if (header.find("Lattice") == std::string::npos ||
           header.find("Properties") == std::string::npos) {
         throw std::invalid_argument(
-            "Cannot parse GPUMD dump without Properties or Lattice field");
+            "Cannot parse ExtXYZ file without Properties or Lattice field");
       }
     } else {
       if (file.bad() || !file.eof()) {
-        throw std::ios_base::failure("Unable to read GPUMD file");
+        throw std::ios_base::failure("Unable to read ExtXYZ file");
       }
 
       throw std::invalid_argument("Unable to read line inside file");
@@ -487,10 +515,10 @@ TrajectoryIndex index_frames(const std::string &filename) {
     for (int i = 0; i < n_atoms; ++i) {
       if (!std::getline(file, line)) {
         if (file.bad() || !file.eof()) {
-          throw std::ios_base::failure("Unable to read GPUMD file");
+          throw std::ios_base::failure("Unable to read ExtXYZ file");
         }
 
-        throw std::invalid_argument("Incomplete GPUMD frame");
+        throw std::invalid_argument("Incomplete ExtXYZ frame");
       }
     }
 
@@ -604,4 +632,4 @@ std::vector<FrameData> read_frames(const std::string &filename,
   return frames;
 }
 
-} // namespace isse::io::gpumd
+} // namespace isse::io::extxyz

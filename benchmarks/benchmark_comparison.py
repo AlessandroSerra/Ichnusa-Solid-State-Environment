@@ -103,12 +103,6 @@ def get_implementations() -> list[Implementation]:
 
     implementations = [
         Implementation(
-            "ISSE Python",
-            "isse-python",
-            python,
-            "Atoms",
-        ),
-        Implementation(
             "ISSE C++ lazy",
             "isse-cpp-lazy",
             python,
@@ -186,35 +180,19 @@ def get_reader(
     """
 
     if backend.startswith("isse"):
-        from isse.io import parse_gpumd_dump
+        from isse.io import read_extxyz
 
-        if backend == "isse-python":
-
-            def reader():
-                trajectory = parse_gpumd_dump(
-                    filename,
-                    backend="python",
-                )
-
-                return trajectory.read_frames()
-
-        elif backend == "isse-cpp-lazy":
+        if backend == "isse-cpp-lazy":
 
             def reader():
-                trajectory = parse_gpumd_dump(
-                    filename,
-                    backend="cpp",
-                )
+                trajectory = read_extxyz(filename)
 
                 return list(trajectory)
 
         else:
 
             def reader():
-                trajectory = parse_gpumd_dump(
-                    filename,
-                    backend="cpp",
-                )
+                trajectory = read_extxyz(filename)
 
                 return trajectory.read_frames(
                     n_threads=n_threads,
@@ -691,14 +669,11 @@ def validate(
     implementations: list[Implementation],
 ) -> list[Implementation]:
 
-    from isse.io import parse_gpumd_dump
+    from isse.io import read_extxyz
 
     print("\nNumerical validation")
 
-    reference = parse_gpumd_dump(
-        filename,
-        backend="python",
-    ).read_frames()
+    reference = read_extxyz(filename).read_frames()
 
     available = []
 
@@ -1057,25 +1032,13 @@ def benchmark_indexing(
     n_repeats: int,
 ) -> None:
 
-    from isse.io import parse_gpumd_dump
+    from isse.io import read_extxyz
 
     print("\nIndexing benchmark")
 
-    for backend in ("python", "cpp"):
-        parse_gpumd_dump(
-            filename,
-            backend=backend,
-        )
-
-        timings = measure(
-            lambda: parse_gpumd_dump(
-                filename,
-                backend=backend,
-            ),
-            n_repeats,
-        )
-
-        print(f"  ISSE {backend:<10}{statistics.median(timings) * 1000:>10.3f} ms")
+    read_extxyz(filename)
+    timings = measure(lambda: read_extxyz(filename), n_repeats)
+    print(f"  ISSE C++       {statistics.median(timings) * 1000:>10.3f} ms")
 
 
 def benchmark_random_access(
@@ -1083,49 +1046,32 @@ def benchmark_random_access(
     n_repeats: int,
 ) -> None:
 
-    from isse.io import parse_gpumd_dump
+    from isse.io import read_extxyz
 
     print("\nRandom access benchmark")
     print("Indexing excluded; no frame caching.")
 
     rng = random.Random(RANDOM_SEED)
 
-    reference = parse_gpumd_dump(
-        filename,
-        backend="python",
-    )
+    reference = read_extxyz(filename)
 
     indices = [rng.randrange(len(reference)) for _ in range(RANDOM_ACCESSES)]
 
-    for backend in ("python", "cpp"):
-        trajectory = parse_gpumd_dump(
-            filename,
-            backend=backend,
-        )
+    def read_random_frames():
+        for index in indices:
+            atoms = reference[index]
+            del atoms
 
-        def read_random_frames():
-
-            for index in indices:
-                atoms = trajectory[index]
-                del atoms
-
-        read_random_frames()
-
-        timings = measure(
-            read_random_frames,
-            n_repeats,
-        )
-
-        elapsed = statistics.median(timings)
-
-        latency_ms = elapsed / RANDOM_ACCESSES * 1000
-
-        print(
-            f"  ISSE {backend:<10}"
-            f"{elapsed * 1000:>10.3f} ms total"
-            f"{latency_ms:>10.4f} ms/frame"
-            f"{RANDOM_ACCESSES / elapsed:>12.2f} frames/s"
-        )
+    read_random_frames()
+    timings = measure(read_random_frames, n_repeats)
+    elapsed = statistics.median(timings)
+    latency_ms = elapsed / RANDOM_ACCESSES * 1000
+    print(
+        f"  ISSE C++       "
+        f"{elapsed * 1000:>10.3f} ms total"
+        f"{latency_ms:>10.4f} ms/frame"
+        f"{RANDOM_ACCESSES / elapsed:>12.2f} frames/s"
+    )
 
 
 # --------------------------------------------------

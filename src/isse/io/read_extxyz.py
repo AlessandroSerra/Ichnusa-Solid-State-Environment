@@ -1,20 +1,22 @@
+"""Read Extended XYZ trajectories through the native parser."""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
 from logging import getLogger
 from pathlib import Path
 
-from ... import _cpp
-from ...core.structures import Atoms, Trajectory
+from .. import _cpp
+from ..core.structures import Atoms, Trajectory
 
-logger = getLogger("isse.io._parse_gpumd_cpp")
+logger = getLogger(__name__)
 
 
-def parse_gpumd_dump(filename: str | Path) -> Trajectory:
+def read_extxyz(filename: str | Path) -> Trajectory:
     """
-    Parse a GPUMD dump file as a lazy trajectory.
+    Parse a ExtXYZ file as a lazy trajectory.
 
-    GPUMD dump quantities are interpreted using the following units:
+    The supported ExtXYZ fields are interpreted using the following units:
         - time: fs
         - positions and cell vectors: angstrom
         - velocities: angstrom / fs
@@ -24,7 +26,7 @@ def parse_gpumd_dump(filename: str | Path) -> Trajectory:
     Parameters
     ----------
     filename : str or pathlib.Path
-        Path to the GPUMD dump file.
+        Path to the ExtXYZ file.
 
     Returns
     -------
@@ -37,13 +39,13 @@ def parse_gpumd_dump(filename: str | Path) -> Trajectory:
     index = _cpp.index_frames(str(filepath))
 
     if not index.has_time:
-        logger.warning("Missing timestep information in GPUMD trajectory")
+        logger.warning("Missing timestep information in ExtXYZ trajectory")
 
     return Trajectory(
         path=filepath,
         offsets=index.offsets,
-        reader=_read_frame_gpumd_dump,
-        batch_reader=_read_frames_gpumd_dump,
+        reader=_read_frame_extxyz,
+        batch_reader=_read_frames_extxyz,
     )
 
 
@@ -62,10 +64,20 @@ def _frame_to_atoms(frame: _cpp.FrameData) -> Atoms:
         Atomistic configuration.
     """
 
+    arrays = {}
+    info = {}
     groups = frame.groups
     timestep = frame.timestep
+    pbc = frame.pbc
+    if groups is not None:
+        arrays["groups"] = groups
+    if timestep is not None:
+        info["timestep"] = str(timestep)
+    if pbc is None:
+        pbc = [True, True, True]
 
     return Atoms(
+        pbc=pbc,
         symbols=frame.symbols,
         cell=frame.cell,
         positions=frame.positions,
@@ -73,19 +85,19 @@ def _frame_to_atoms(frame: _cpp.FrameData) -> Atoms:
         velocities=frame.velocities,
         masses=frame.masses,
         forces=frame.forces,
-        arrays={"groups": groups} if groups is not None else {},
-        info={"timestep": str(timestep)} if timestep is not None else {},
+        arrays=arrays,
+        info=info,
     )
 
 
-def _read_frame_gpumd_dump(filepath: Path, offset: int) -> Atoms:
+def _read_frame_extxyz(filepath: Path, offset: int) -> Atoms:
     """
-    Read one frame from a GPUMD dump file.
+    Read one frame from a ExtXYZ file.
 
     Parameters
     ----------
     filepath : pathlib.Path
-        Path to the GPUMD dump file.
+        Path to the ExtXYZ file.
     offset : int
         Byte offset marking the beginning of the frame.
 
@@ -100,13 +112,13 @@ def _read_frame_gpumd_dump(filepath: Path, offset: int) -> Atoms:
     return _frame_to_atoms(frame)
 
 
-def _read_frames_gpumd_dump(
+def _read_frames_extxyz(
     filepath: Path,
     offsets: Sequence[int],
     n_threads: int = 1,
 ) -> list[Atoms]:
     """
-    Read multiple frames from a GPUMD dump file.
+    Read multiple frames from a ExtXYZ file.
 
     Frame parsing is performed by the native C++ backend.
     When multiple threads are requested, frames are parsed
@@ -115,7 +127,7 @@ def _read_frames_gpumd_dump(
     Parameters
     ----------
     filepath : pathlib.Path
-        Path to the GPUMD dump file.
+        Path to the ExtXYZ file.
     offsets : Sequence[int]
         Byte offsets marking the beginning of the requested frames.
     n_threads : int, default=1

@@ -15,7 +15,7 @@ import numpy as np
 from numba import njit, prange
 from numpy.typing import NDArray
 
-from ..io.parse_alamode import read_alamode_evec
+from ..io.read_alamode import read_alamode_evec
 from ..phonons.phonon_modes import PhononModes
 from ..core.structures import Atoms, Trajectory
 from ..helpers.geometry import get_scaled_positions

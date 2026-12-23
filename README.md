@@ -10,7 +10,7 @@ The project provides lightweight atomistic data structures, lazy trajectory I/O,
 
 - `Atoms`: a compact container for one atomistic configuration.
 - `Trajectory`: lazy, file-backed access to single-file or multi-file trajectories.
-- Native readers and writers for selected VASP, LAMMPS, and GPUMD/extended-XYZ files.
+- Readers and writers for selected VASP, LAMMPS, and Extended XYZ files.
 - Explicit unit handling for LAMMPS `metal` and `real` unit styles.
 - Dependency-light conversion utilities without ASE.
 - Phonon velocity/displacement projection and modal temperatures from legacy ALAMODE files, NumPy arrays, or the ALAMODE 2.0 Python API; optional complex modal velocities and normal coordinates.
@@ -73,9 +73,9 @@ This convention is important when constructing `Atoms` objects manually or when 
 | `poscar`, `vasp` | yes | yes | `Atoms` | POSCAR-like single configuration. Positive scaling factors only. Direct and Cartesian positions supported. |
 | `lammps-data` | yes | yes | `Atoms` | `atom_style atomic`; optional `Masses` and `Velocities`; orthogonal or restricted-triclinic cells. |
 | `lammps-dump`, `lammpstrj` | yes | yes | `Trajectory` | Lazy multi-frame dump reader; supports `x/y/z`, `xs/ys/zs`, `xu/yu/zu`, velocities, forces, masses, ids, types. |
-| `gpumd-dump`, `extxyz` | yes | yes | `Trajectory` | GPUMD/extended-XYZ style with `Lattice` and `Properties`. |
+| `extxyz` | yes | yes | `Trajectory` | GPUMD/extended-XYZ style with `Lattice` and `Properties`. |
 
-Aliases accepted by the converter include `data`, `dump`, `lammps_data`, `lammps_dump`, `xyz`, and `gpumd`.
+Aliases accepted by the converter include `data`, `dump`, `lammps_data`, `lammps_dump`, `xyz`, `gpumd`, and `gpumd-dump`.
 
 ## LAMMPS units
 
@@ -104,7 +104,7 @@ For LAMMPS data files, the parser first tries to infer the unit style from the f
 LAMMPS data files do not store element symbols directly. Pass `symbols=[...]` in atom-type order when symbols cannot be inferred from masses or when precise labels are required:
 
 ```python
-from isse.io.parse_lammps import parse_lammps
+from isse.io.read_lammps import parse_lammps
 
 atoms = parse_lammps(
     "structure.data",
@@ -119,7 +119,7 @@ atoms = parse_lammps(
 ### Read a POSCAR
 
 ```python
-from isse.io.parse_vasp import parse_poscar
+from isse.io.read_vasp import parse_poscar
 
 atoms = parse_poscar("POSCAR")
 print(len(atoms))
@@ -130,7 +130,7 @@ print(atoms.positions)
 ### Read a lazy LAMMPS trajectory
 
 ```python
-from isse.io.parse_lammps import parse_lammps
+from isse.io.read_lammps import parse_lammps
 
 trajectory = parse_lammps(
     "dump.lammpstrj",
@@ -151,12 +151,12 @@ Trajectory segments read with the same parser can be concatenated without
 loading frames into memory:
 
 ```python
-from isse.io.parse_gpumddump import parse_gpumd_dump
+from isse.io import read
 
 trajectory = sum([
-    parse_gpumd_dump("traj2ps.xyz"),
-    parse_gpumd_dump("traj10ps.xyz"),
-    parse_gpumd_dump("traj30ps.xyz"),
+    read("traj2ps.xyz", format="extxyz"),
+    read("traj10ps.xyz", format="extxyz"),
+    read("traj30ps.xyz", format="extxyz"),
 ])
 
 print(len(trajectory))
@@ -175,7 +175,7 @@ convert(
     "dump.lammpstrj",
     "trajectory.xyz",
     infile_type="lammps-dump",
-    outfile_type="gpumd-dump",
+    outfile_type="extxyz",
     input_units="metal",
     symbols=["Si"],
 )
@@ -212,11 +212,10 @@ convert(
 ### Write files directly
 
 ```python
-from isse.io.write_vasp import write_poscar
-from isse.io.write_lammps import write_lammps_dump
+from isse.io import write
 
-write_poscar("POSCAR.out", atoms, direct=True)
-write_lammps_dump("out.lammpstrj", trajectory, units="metal", fractional=False)
+write("POSCAR.out", atoms, format="vasp", fractional=True)
+write("out.lammpstrj", trajectory, format="lammps-dump", units="metal")
 ```
 
 ## Data model
@@ -297,11 +296,11 @@ mass-weighted motion of the whole system is removed before filtering by species.
 ## Phonon modal temperatures
 
 ```python
-from isse.io.parse_gpumddump import parse_gpumd_dump
-from isse.io.parse_vasp import parse_poscar
+from isse.io.read_extxyz import read_extxyz
+from isse.io.read_vasp import parse_poscar
 from isse.phonon_temperatures import calculate_temperature
 
-trajectory = parse_gpumd_dump("production.xyz")
+trajectory = read_extxyz("production.xyz")
 reference = parse_poscar("POSCAR")
 
 results = calculate_temperature(
@@ -321,7 +320,7 @@ Requirements for this workflow:
 - The trajectory frames must include velocities in Å/fs.
 - Masses must be available in the reference or first frame. Frame masses are otherwise optional; any supplied masses must agree with the projection masses.
 - Every frame must match the reference species sequence and fixed cell (absolute tolerance 1e-8 Å). Species checks cannot detect permutations of same-element atoms; stable atomic identity/order is the caller's responsibility.
-- The ALAMODE `.evec` file is read by `isse.io.parse_alamode.read_alamode_evec`.
+- The ALAMODE `.evec` file is read by `isse.io.read_alamode.read_alamode_evec`.
 - A Parseval consistency check is performed by default; pass `parseval_tolerance=None` to disable completeness checking, not numerical-integrity checks. Non-finite results always raise an error; valid zero-norm frames retain NaN relative errors.
 - For partial Gamma mode lists, `calculate_temperature` retains all supplied modes and logs a warning instead of guessing acoustic indices. Complete mode lists keep the legacy first-three-acoustic assumption.
 

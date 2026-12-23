@@ -9,9 +9,9 @@
 #include <string>
 #include <vector>
 
-#include "parse_gpumd.hpp"
+#include "parse_extxyz.hpp"
 
-namespace gpumd = isse::io::gpumd;
+namespace extxyz = isse::io::extxyz;
 
 // --------------------------------------------------
 // Benchmark utilities
@@ -104,14 +104,14 @@ void print_scaling_stats(std::size_t n_threads, const BenchmarkStats &stats,
 // Reading strategies
 // --------------------------------------------------
 
-std::vector<gpumd::FrameData>
+std::vector<extxyz::FrameData>
 read_frames_individually(const std::string &filename,
                          const std::vector<std::streampos> &offsets) {
 
-  std::vector<gpumd::FrameData> frames(offsets.size());
+  std::vector<extxyz::FrameData> frames(offsets.size());
 
   for (std::size_t i = 0; i < offsets.size(); ++i) {
-    frames[i] = gpumd::read_frame(filename, offsets[i]);
+    frames[i] = extxyz::read_frame(filename, offsets[i]);
   }
 
   return frames;
@@ -121,7 +121,7 @@ read_frames_individually(const std::string &filename,
 // Numerical validation
 // --------------------------------------------------
 
-bool frames_equal(const gpumd::FrameData &a, const gpumd::FrameData &b) {
+bool frames_equal(const extxyz::FrameData &a, const extxyz::FrameData &b) {
 
   const auto &layout_a = a.header.layout;
   const auto &layout_b = b.header.layout;
@@ -163,7 +163,7 @@ void validate(const std::string &filename,
 
   for (std::size_t n_threads = 1; n_threads <= max_threads; ++n_threads) {
 
-    const auto batch = gpumd::read_frames(filename, offsets, n_threads);
+    const auto batch = extxyz::read_frames(filename, offsets, n_threads);
 
     if (individual.size() != batch.size()) {
       throw std::runtime_error("Frame count mismatch");
@@ -194,12 +194,12 @@ int main(int argc, char **argv) {
   constexpr std::size_t warmup = 3;
   constexpr std::size_t max_threads = 16;
 
-  const auto traj_idx = gpumd::index_frames(filename);
+  const auto traj_idx = extxyz::index_frames(filename);
   const auto &offsets = traj_idx.offsets;
 
   const std::size_t thread_limit = std::min(max_threads, offsets.size());
 
-  std::cout << "GPUMD parser benchmark\n";
+  std::cout << "ExtXYZ parser benchmark\n";
   std::cout << "File: " << filename << '\n';
   std::cout << "Frames: " << offsets.size() << '\n';
   std::cout << "Repetitions: " << repetitions << '\n';
@@ -217,11 +217,11 @@ int main(int argc, char **argv) {
   // ------------------------------------------------
 
   const auto index_times =
-      benchmark_repeated([&]() { auto index = gpumd::index_frames(filename); },
+      benchmark_repeated([&]() { auto index = extxyz::index_frames(filename); },
                          repetitions, warmup);
 
   const auto single_times = benchmark_repeated(
-      [&]() { auto frame = gpumd::read_frame(filename, offsets.front()); },
+      [&]() { auto frame = extxyz::read_frame(filename, offsets.front()); },
       repetitions, warmup);
 
   const auto individual_times = benchmark_repeated(
@@ -229,7 +229,7 @@ int main(int argc, char **argv) {
       repetitions, warmup);
 
   const auto batch_times = benchmark_repeated(
-      [&]() { auto frames = gpumd::read_frames(filename, offsets, 1); },
+      [&]() { auto frames = extxyz::read_frames(filename, offsets, 1); },
       repetitions, warmup);
 
   const auto index_stats = compute_stats(index_times);
@@ -294,7 +294,7 @@ int main(int argc, char **argv) {
 
     const auto times = benchmark_repeated(
         [&]() {
-          auto frames = gpumd::read_frames(filename, offsets, n_threads);
+          auto frames = extxyz::read_frames(filename, offsets, n_threads);
         },
         repetitions, warmup);
 

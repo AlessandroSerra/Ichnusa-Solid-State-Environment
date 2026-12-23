@@ -10,7 +10,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-from ..io.parse_alamode import read_alamode_evec
+from ..io.read_alamode import read_alamode_evec
 from ..core.structures import Atoms
 from ..core.constants import RY_TO_CM
 

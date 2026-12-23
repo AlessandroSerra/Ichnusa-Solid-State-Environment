@@ -5,12 +5,12 @@ from pathlib import Path
 from ..core.structures import Atoms, Trajectory
 
 
-def write_gpumd_dump(
+def write_extxyz(
     filename: str | Path,
     trajectory: Atoms | Trajectory | list[Atoms],
 ) -> None:
     """
-    Write a GPUMD/extended-XYZ style dump trajectory.
+    Write a trajectory in Extended XYZ format.
 
     Parameters
     ----------
@@ -18,7 +18,7 @@ def write_gpumd_dump(
         Path of the output file.
     trajectory : Atoms, Trajectory, or list of Atoms
         Atomic configuration or trajectory whose frames are written in
-        GPUMD/extended-XYZ format. A list of ``Atoms`` is accepted for
+        the supported ExtXYZ subset. A list of ``Atoms`` is accepted for
         in-memory trajectories. Each frame must provide symbols, cell and
         Cartesian positions. Optional velocities, forces, unwrapped positions,
         masses, groups and timestep metadata are written when present.

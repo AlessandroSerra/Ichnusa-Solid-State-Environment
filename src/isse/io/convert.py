@@ -6,24 +6,17 @@ from pathlib import Path
 
 import numpy as np
 
-from ..helpers.geometry import wrap_positions
-from .parse_gpumd import parse_gpumd_dump
-from .parse_lammps import parse_lammps
-from .parse_vasp import parse_poscar
-from .write_gpumddump import write_gpumd_dump
-from .write_lammps import write_lammps_data, write_lammps_dump
-from .write_vasp import write_poscar
 from ..core.structures import Atoms, Trajectory
-
-SUPPORTED_FORMATS = {
-    "poscar": "single",
-    "vasp": "single",
-    "lammps-data": "single",
-    "lammps-dump": "trajectory",
-    "lammpstrj": "trajectory",
-    "gpumd-dump": "trajectory",
-    "extxyz": "trajectory",
-}
+from ..helpers.geometry import wrap_positions
+from .dispatcher import (
+    SUPPORTED_FORMATS as SUPPORTED_FORMATS,
+    _normalize_format,
+    _require_lammps_units,
+    read as read,
+    read_file as read_file,
+    write as write,
+    write_file as write_file,
+)
 
 
 # -----------------------------------------------------------------------------
@@ -49,7 +42,7 @@ def convert(
 
     Supported input formats are those currently parsed by ISSE:
     ``poscar``/``vasp``, ``lammps-data``, ``lammps-dump``/``lammpstrj`` and
-    ``gpumd-dump``/``extxyz``. Supported output formats are the same family.
+    ``extxyz``. Supported output formats are the same family.
 
     Parameters
     ----------
@@ -108,122 +101,6 @@ def convert(
     )
 
     return parsed
-
-
-# -----------------------------------------------------------------------------
-# Readers and writers
-# -----------------------------------------------------------------------------
-
-
-def read_file(
-    filename: str | Path,
-    file_type: str,
-    *,
-    units: str | None = None,
-    symbols: Sequence[str] | None = None,
-) -> Atoms | Trajectory:
-    """
-    Read a supported file.
-
-    Parameters
-    ----------
-    filename : str or pathlib.Path
-        Path of the input file.
-    file_type : str
-        Input format name.
-    units : {"metal", "real"} or None, optional
-        LAMMPS unit style. Required for LAMMPS dump input and used as fallback
-        for LAMMPS data input.
-    symbols : sequence of str or None, optional
-        Chemical symbols in LAMMPS atom-type order when required by the input
-        format.
-
-    Returns
-    -------
-    Atoms or Trajectory
-        Parsed atomic configuration or lazy trajectory.
-    """
-    file_type = _normalize_format(file_type)
-
-    if file_type in ("poscar", "vasp"):
-        return parse_poscar(filename)
-
-    if file_type == "lammps-data":
-        return parse_lammps(filename, format="data", units=units, symbols=symbols)
-
-    if file_type in ("lammps-dump", "lammpstrj"):
-        return parse_lammps(filename, format="dump", units=units, symbols=symbols)
-
-    if file_type in ("gpumd-dump", "extxyz"):
-        return parse_gpumd_dump(filename)
-
-    raise ValueError(f"Unsupported input format {file_type!r}.")
-
-
-def write_file(
-    filename: str | Path,
-    atoms_or_trajectory: Atoms | Trajectory | list[Atoms],
-    file_type: str,
-    *,
-    units: str | None = None,
-    fractional: bool = False,
-) -> None:
-    """
-    Write an atomic configuration or trajectory to a supported format.
-
-    Parameters
-    ----------
-    filename : str or pathlib.Path
-        Path of the output file.
-    atoms_or_trajectory : Atoms, Trajectory, or list of Atoms
-        Data to write. Single-frame formats require exactly one ``Atoms``
-        object. Trajectory formats expect a ``Trajectory``; an in-memory list
-        of ``Atoms`` is accepted for generated data such as replicated frames.
-    file_type : str
-        Output format name.
-    units : {"metal", "real"} or None, optional
-        LAMMPS unit style for LAMMPS outputs. Required when writing LAMMPS
-        output formats.
-    fractional : bool, optional
-        Write fractional/scaled coordinates where supported. The default is
-        ``False``.
-
-    Returns
-    -------
-    None
-        The function writes the file and returns ``None``.
-    """
-    file_type = _normalize_format(file_type)
-
-    if file_type in ("poscar", "vasp"):
-        atoms = _single_atoms(atoms_or_trajectory, file_type)
-        write_poscar(filename, atoms, direct=fractional)
-        return
-
-    if file_type == "lammps-data":
-        atoms = _single_atoms(atoms_or_trajectory, file_type)
-        if fractional:
-            raise ValueError("fractional=True is not supported for lammps-data output.")
-        write_lammps_data(filename, atoms, units=_require_lammps_units(units))
-        return
-
-    trajectory = _trajectory_data(atoms_or_trajectory)
-
-    if file_type in ("lammps-dump", "lammpstrj"):
-        write_lammps_dump(
-            filename,
-            trajectory,
-            units=_require_lammps_units(units),
-            fractional=fractional,
-        )
-        return
-
-    if file_type in ("gpumd-dump", "extxyz"):
-        write_gpumd_dump(filename, trajectory)
-        return
-
-    raise ValueError(f"Unsupported output format {file_type!r}.")
-
 
 
 # -----------------------------------------------------------------------------
@@ -342,7 +219,6 @@ def derive_output(input_path: str | Path, outfile_type: str) -> str:
         "lammps-data": "lmp",
         "lammps-dump": "lammpstrj",
         "lammpstrj": "lammpstrj",
-        "gpumd-dump": "xyz",
         "extxyz": "xyz",
     }
     path = Path(input_path)
@@ -350,32 +226,6 @@ def derive_output(input_path: str | Path, outfile_type: str) -> str:
     if suffix == "POSCAR":
         return str(path.with_name(path.stem + ".POSCAR"))
     return str(path.with_suffix("." + suffix))
-
-
-def _require_lammps_units(units: str | None) -> str:
-    if units not in ("metal", "real"):
-        raise ValueError(
-            "LAMMPS units must be specified explicitly as either 'metal' or 'real'."
-        )
-    return units
-
-
-def _normalize_format(file_type: str) -> str:
-    aliases = {
-        "data": "lammps-data",
-        "lammps_data": "lammps-data",
-        "dump": "lammps-dump",
-        "lammps_dump": "lammps-dump",
-        "xyz": "gpumd-dump",
-        "gpumd": "gpumd-dump",
-    }
-    normalized = aliases.get(file_type.lower(), file_type.lower())
-    if normalized not in SUPPORTED_FORMATS:
-        raise ValueError(
-            f"Unsupported format {file_type!r}. Supported formats: "
-            + ", ".join(sorted(SUPPORTED_FORMATS))
-        )
-    return normalized
 
 
 def _select_data(data: Atoms | Trajectory, *, frame: int | None) -> Atoms | Trajectory:
@@ -387,31 +237,6 @@ def _select_data(data: Atoms | Trajectory, *, frame: int | None) -> Atoms | Traj
     if frame is not None:
         return data[frame]
 
-    return data
-
-
-def _single_atoms(
-    data: Atoms | Trajectory | list[Atoms],
-    file_type: str,
-) -> Atoms:
-    if isinstance(data, Atoms):
-        return data
-
-    if isinstance(data, Trajectory):
-        if len(data) != 1:
-            raise ValueError(
-                f"Output format {file_type!r} supports only one frame. Use --frame."
-            )
-        return data[0]
-
-    if len(data) != 1:
-        raise ValueError(f"Output format {file_type!r} supports only one frame. Use --frame.")
-    return data[0]
-
-
-def _trajectory_data(
-    data: Atoms | Trajectory | list[Atoms],
-) -> Atoms | Trajectory | list[Atoms]:
     return data
 
 
