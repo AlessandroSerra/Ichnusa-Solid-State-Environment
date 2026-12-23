@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from isse._cpp import mic_displacements
-from isse.helpers import minimum_image_distances, unwrap_positions
+from isse.helpers import minimum_image_distances, unwrap_trajectory
 from isse.helpers.geometry import (
     _is_orthorhombic,
     pairwise_displacements_mic,
@@ -46,7 +46,9 @@ def test_pairwise_distances_mic_returns_symmetric_matrix_and_optional_reduced_ce
     positions = np.array([[0, 0, 0], [9, 0, 0], [2, 0, 0]], dtype=np.float64)
     expected = np.array([[0, 1, 2], [1, 0, 3], [2, 3, 0]], dtype=np.float64)
 
-    distances, reduced = pairwise_distances_mic(positions, cell, return_reduced_cell=True)
+    distances, reduced = pairwise_distances_mic(
+        positions, cell, return_reduced_cell=True
+    )
 
     np.testing.assert_allclose(distances, expected)
     np.testing.assert_array_equal(reduced, minkowski_reduce(cell)[0])
@@ -146,7 +148,9 @@ def test_pairwise_distances_mic_accepts_strided_and_empty_positions():
     padded = np.array([[0, 0, 0, 0, 0, 0], [9, 0, 0, 0, 0, 0]], dtype=np.float64)
     positions = padded[:, ::2]
 
-    np.testing.assert_allclose(pairwise_distances_mic(positions, cell), [[0, 1], [1, 0]])
+    np.testing.assert_allclose(
+        pairwise_distances_mic(positions, cell), [[0, 1], [1, 0]]
+    )
     assert pairwise_distances_mic(positions[:0], cell).shape == (0, 0)
 
 
@@ -163,7 +167,9 @@ def test_pairwise_displacements_mic_in_anisotropic_cell():
     )
 
 
-@pytest.mark.parametrize("function", [pairwise_distances_mic, pairwise_displacements_mic])
+@pytest.mark.parametrize(
+    "function", [pairwise_distances_mic, pairwise_displacements_mic]
+)
 def test_mic_rejects_non_float64_inputs(function):
     positions = np.zeros((2, 3))
     cell = np.eye(3)
@@ -200,4 +206,4 @@ def test_unwrap_positions_uses_the_instantaneous_cell(changing_cell):
     expected = np.zeros_like(wrapped)
     expected[:, 0, 0] = np.array([0.9, 1.1, 1.3]) * lengths
 
-    np.testing.assert_allclose(unwrap_positions(wrapped, cells), expected)
+    np.testing.assert_allclose(unwrap_trajectory(wrapped, cells), expected)
