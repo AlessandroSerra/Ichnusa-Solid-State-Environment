@@ -13,3 +13,4 @@ build/
 /benchmarks/*.o
 /benchmarks/*.xyz
 /benchmarks/results/
+/cpp/third_party/eigen
