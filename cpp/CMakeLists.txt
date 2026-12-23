@@ -10,7 +10,7 @@ set(FASTFLOAT_BENCHMARKS OFF CACHE BOOL "" FORCE)
 set(FASTFLOAT_INSTALL OFF CACHE BOOL "" FORCE)
 
 add_subdirectory(third_party/fast_float EXCLUDE_FROM_ALL)
-add_subdirectory(third_party/eigen EXCLUDE_FROM_ALL)
+# add_subdirectory(third_party/eigen EXCLUDE_FROM_ALL)
 
 add_subdirectory(io/extxyz)
 add_subdirectory(helpers)
