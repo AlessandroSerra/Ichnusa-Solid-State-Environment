@@ -9,13 +9,11 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from logging import getLogger
-from pathlib import Path
 
 import numpy as np
 from numba import njit, prange
 from numpy.typing import NDArray
 
-from ..io.read_alamode import read_alamode_evec
 from ..phonons.phonon_modes import PhononModes
 from ..core.structures import Atoms, Trajectory
 from ..helpers.geometry import get_scaled_positions
@@ -191,12 +189,11 @@ def _project_batch_numba(
 def _project_vectors(
     trajectory: Trajectory,
     reference_atoms: Atoms,
-    evec_filepath: str | Path | PhononModes | None = None,
+    modes: PhononModes,
     batch_size: int = 100,
     parseval_tolerance: float | None = 1e-6,
     *,
     vector_batches: Iterator[NDArray[np.float64]],
-    modes: PhononModes | None = None,
     return_complex: bool = False,
 ) -> tuple:
     """Map, prepare coefficients, and project caller-supplied vector batches.
@@ -208,13 +205,7 @@ def _project_vectors(
     This engine never reads trajectory velocities, positions, or image fields;
     reference positions are used only for the common atomic mapping.
     """
-    if isinstance(evec_filepath, PhononModes):
-        if modes is not None:
-            raise ValueError("Supply phonon modes only once")
-        modes, evec_filepath = evec_filepath, None
-    if (modes is None) == (evec_filepath is None):
-        raise ValueError("Supply either evec_filepath or modes, not both")
-    if modes is not None and not isinstance(modes, PhononModes):
+    if not isinstance(modes, PhononModes):
         raise TypeError("modes must be PhononModes")
     if parseval_tolerance is not None and (
         not np.isfinite(parseval_tolerance) or parseval_tolerance < 0
@@ -222,12 +213,6 @@ def _project_vectors(
         raise ValueError("parseval_tolerance must be finite and nonnegative or None")
     if batch_size <= 0:
         raise ValueError(f"batch_size must be positive, found {batch_size}.")
-    if evec_filepath is not None:
-        evec_filepath = Path(evec_filepath)
-        if not evec_filepath.is_file():
-            raise FileNotFoundError(
-                f"ALAMODE eigenvector file not found: {evec_filepath}"
-            )
     if len(trajectory) == 0:
         raise ValueError("No trajectory frames were read")
     reference_cell = np.asarray(reference_atoms.cell, dtype=np.float64)
@@ -261,75 +246,70 @@ def _project_vectors(
             "Atomic masses must be finite, positive and match the reference"
         )
 
-    if modes is None:
-        # Retain historical spglib mapping for callers supplying only a file.
-        _, qpoints, _, eigenvectors = read_alamode_evec(evec_filepath)
-        mapping_results, mapping_residuals = map_atoms_to_primitive(reference_atoms)
-    else:
-        primitive = modes.primitive
-        qpoints = modes.qpoints
-        eigenvectors = modes.eigenvectors
-        mapping_results, mapping_residuals = map_atoms_to_primitive(
-            positions=reference_atoms.positions,
-            cell=reference_atoms.cell,
-            primitive_cell=primitive.cell,
-            basis=get_scaled_positions(primitive.positions, primitive.cell),
-            symbols=reference_atoms.symbols,
-            basis_symbols=primitive.symbols,
+    primitive = modes.primitive
+    qpoints = modes.qpoints
+    eigenvectors = modes.eigenvectors
+    mapping_results, mapping_residuals = map_atoms_to_primitive(
+        positions=reference_atoms.positions,
+        cell=reference_atoms.cell,
+        primitive_cell=primitive.cell,
+        basis=get_scaled_positions(primitive.positions, primitive.cell),
+        symbols=reference_atoms.symbols,
+        basis_symbols=primitive.symbols,
+    )
+    transform = reference_atoms.cell @ np.linalg.inv(primitive.cell)
+    if not np.allclose(transform, np.rint(transform), atol=1e-6, rtol=0):
+        raise ValueError(
+            "Reference cell must be an integer supercell of the phonon primitive"
         )
-        transform = reference_atoms.cell @ np.linalg.inv(primitive.cell)
-        if not np.allclose(transform, np.rint(transform), atol=1e-6, rtol=0):
+    ncells = len(reference_atoms) // len(primitive)
+    if not np.isclose(abs(np.linalg.det(transform)), ncells, atol=1e-6, rtol=0):
+        raise ValueError(
+            "Reference cell volume is inconsistent with primitive populations"
+        )
+    # Positions separated by a supercell translation must not be duplicated.
+    translations, sites = mapping_results
+    super_scaled = translations @ np.linalg.inv(transform)
+    for site in range(len(primitive)):
+        points = super_scaled[sites == site]
+        for i in range(len(points)):
+            delta = points[i + 1 :] - points[i]
+            if np.any(
+                np.all(np.isclose(delta, np.rint(delta), atol=1e-6, rtol=0), axis=1)
+            ):
+                raise ValueError(
+                    "Duplicate primitive site modulo the reference supercell"
+                )
+    basis_indices = mapping_results[1]
+    expected_symbols = np.asarray(primitive.symbols)[basis_indices]
+    if not np.array_equal(expected_symbols, reference_atoms.symbols):
+        raise ValueError(
+            "Mapped species do not match the phonon primitive ordering"
+        )
+    if not np.allclose(
+        masses, primitive.masses[basis_indices], atol=1e-6, rtol=1e-6
+    ):
+        raise ValueError("Mapped masses differ from the phonon primitive masses")
+    if parseval_tolerance is not None:
+        if eigenvectors.shape[1] != 3 * len(primitive) or len(qpoints) != ncells:
             raise ValueError(
-                "Reference cell must be an integer supercell of the phonon primitive"
+                "Incomplete basis: pass parseval_tolerance=None for partial projections"
             )
-        ncells = len(reference_atoms) // len(primitive)
-        if not np.isclose(abs(np.linalg.det(transform)), ncells, atol=1e-6, rtol=0):
+        phases = np.exp(
+            -2j * np.pi * (qpoints @ translations[basis_indices == 0].T)
+        )
+        if not np.allclose(
+            phases @ phases.conj().T / ncells, np.eye(ncells), atol=1e-6, rtol=0
+        ):
             raise ValueError(
-                "Reference cell volume is inconsistent with primitive populations"
-            )
-        # Positions separated by a supercell translation must not be duplicated.
-        translations, sites = mapping_results
-        super_scaled = translations @ np.linalg.inv(transform)
-        for site in range(len(primitive)):
-            points = super_scaled[sites == site]
-            for i in range(len(points)):
-                delta = points[i + 1 :] - points[i]
-                if np.any(
-                    np.all(np.isclose(delta, np.rint(delta), atol=1e-6, rtol=0), axis=1)
-                ):
-                    raise ValueError(
-                        "Duplicate primitive site modulo the reference supercell"
-                    )
-        basis_indices = mapping_results[1]
-        expected_symbols = np.asarray(primitive.symbols)[basis_indices]
-        if not np.array_equal(expected_symbols, reference_atoms.symbols):
-            raise ValueError(
-                "Mapped species do not match the phonon primitive ordering"
+                "q-points are not an orthogonal complete supercell basis"
             )
         if not np.allclose(
-            masses, primitive.masses[basis_indices], atol=1e-6, rtol=1e-6
+            qpoints @ transform.T, np.rint(qpoints @ transform.T), atol=1e-6, rtol=0
         ):
-            raise ValueError("Mapped masses differ from the phonon primitive masses")
-        if parseval_tolerance is not None:
-            if eigenvectors.shape[1] != 3 * len(primitive) or len(qpoints) != ncells:
-                raise ValueError(
-                    "Incomplete basis: pass parseval_tolerance=None for partial projections"
-                )
-            phases = np.exp(
-                -2j * np.pi * (qpoints @ translations[basis_indices == 0].T)
+            raise ValueError(
+                "q-points are not commensurate with the reference supercell"
             )
-            if not np.allclose(
-                phases @ phases.conj().T / ncells, np.eye(ncells), atol=1e-6, rtol=0
-            ):
-                raise ValueError(
-                    "q-points are not an orthogonal complete supercell basis"
-                )
-            if not np.allclose(
-                qpoints @ transform.T, np.rint(qpoints @ transform.T), atol=1e-6, rtol=0
-            ):
-                raise ValueError(
-                    "q-points are not commensurate with the reference supercell"
-                )
     cell_indices, basis_indices = mapping_results
     logger.info(
         f"Successfully mapped atoms to primitive cell with {np.max(mapping_residuals):.2e} A max residual."

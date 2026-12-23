@@ -10,7 +10,7 @@ import numpy as np
 
 from isse import PhononModes, calculate_temperature, project_velocities
 from isse.constants import BOHR_TO_ANGSTROM
-from isse.io.parse_alamode import read_alamode_evec
+from isse.io.read_alamode import read_alamode_evec
 from isse.structures import Atoms, Trajectory
 
 
@@ -125,7 +125,7 @@ class ProjectionTests(unittest.TestCase):
                 lines.extend(f"{z.real} {z.imag}" for z in e.ravel())
         path.write_text("\n".join(lines) + "\n")
 
-    def test_legacy_and_explicit_evec_equivalence(self):
+    def test_evec_and_array_modes_equivalence(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "modes.evec"
             self.write_evec(path)
@@ -133,21 +133,14 @@ class ProjectionTests(unittest.TestCase):
             self.assertAlmostEqual(modes.frequencies[0, 0], -109.7373156816)
             expected = self.project(return_complex=True)
             explicit = project_velocities(
-                self.frames, self.reference, modes, return_complex=True
+                self.frames, self.reference, modes=modes, return_complex=True
             )
-            # Exercise the historical spglib mapping on this unambiguous basis.
-            legacy = project_velocities(
-                self.frames, self.reference, str(path), 2, 1e-6, return_complex=True
-            )
-            default_legacy = project_velocities(
-                self.frames, self.reference, evec_filepath=path
-            )
-            self.assertEqual(len(default_legacy), 4)
-            for a, b in zip(default_legacy, expected[:4]):
+            default_result = project_velocities(self.frames, self.reference, modes)
+            self.assertEqual(len(default_result), 4)
+            for a, b in zip(default_result, expected[:4], strict=True):
                 np.testing.assert_allclose(a, b, atol=1e-12)
-            for result in (explicit, legacy):
-                for a, b in zip(result, expected):
-                    np.testing.assert_allclose(a, b, atol=1e-12)
+            for a, b in zip(explicit, expected, strict=True):
+                np.testing.assert_allclose(a, b, atol=1e-12)
             path.write_text(path.read_text().rsplit("### mode", 1)[0])
             with self.assertRaisesRegex(ValueError, "Incomplete mode"):
                 read_alamode_evec(path)
@@ -269,18 +262,18 @@ class ProjectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "No trajectory"):
             project_velocities([], self.reference, self.modes)
 
-    def test_parseval_rejects_incomplete_legacy(self):
+    def test_parseval_rejects_incomplete_evec_basis(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "modes.evec"
             self.write_evec(path)
-            # A normalized but incomplete legacy Gamma-only basis retains
-            # the historical RuntimeError unless validation is disabled.
+            # A normalized Gamma-only basis is incomplete in this supercell.
             text = path.read_text().split("## kpoint 2")[0]
             path.write_text(text.replace("k points : 4", "k points : 1"))
-            with self.assertRaisesRegex(RuntimeError, "Parseval error"):
-                project_velocities(self.frames, self.reference, path)
+            modes = PhononModes.from_evec(path, primitive=self.primitive)
+            with self.assertRaisesRegex(ValueError, "Incomplete basis"):
+                project_velocities(self.frames, self.reference, modes=modes)
             r = project_velocities(
-                self.frames, self.reference, path, parseval_tolerance=None
+                self.frames, self.reference, modes=modes, parseval_tolerance=None
             )
             self.assertEqual(r[1].shape, (5, 1, 3))
 
@@ -289,11 +282,9 @@ class ProjectionTests(unittest.TestCase):
             self.project(batch_size=0)
         with self.assertRaises(TypeError):
             self.project(backend="numpy")
-        with self.assertRaises(ValueError):
-            project_velocities(
-                self.frames, self.reference, self.modes, modes=self.modes
-            )
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(TypeError, "modes must be PhononModes"):
+            project_velocities(self.frames, self.reference, "modes.evec")
+        with self.assertRaises(TypeError):
             project_velocities(self.frames, self.reference)
         self.frames[0].velocities = None
         with self.assertRaisesRegex(ValueError, "does not contain velocities"):

@@ -13,7 +13,7 @@ from isse import (
     project_velocities,
 )
 from isse.constants import AMU_A2_FS2_TO_EV, KB_EV_K
-from isse.helpers.mode_projection import _compute_parseval_errors
+from isse.phonons.mode_projection import _compute_parseval_errors
 from isse.structures import Atoms
 
 
@@ -202,7 +202,7 @@ class ProjectionValidationTests(unittest.TestCase):
                         outputs[field].flat[0] = value
                         with (
                             patch(
-                                "isse.helpers.mode_projection._project_batch_numba",
+                                "isse.phonons.mode_projection._project_batch_numba",
                                 return_value=outputs,
                             ),
                             self.assertRaisesRegex(RuntimeError, "Non-finite"),

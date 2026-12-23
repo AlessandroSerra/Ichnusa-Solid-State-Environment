@@ -242,7 +242,7 @@ class DisplacementProjectionTests(unittest.TestCase):
             self.project(return_complex=True)[4], self.expected, atol=1e-15
         )
 
-    def test_legacy_file_input(self):
+    def test_displacements_with_modes_from_evec(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "modes.evec"
             lines = [
@@ -257,8 +257,9 @@ class DisplacementProjectionTests(unittest.TestCase):
                     lines.append(f"### mode {im + 1} : 0")
                     lines.extend(f"{z.real} {z.imag}" for z in e.ravel())
             path.write_text("\n".join(lines))
+            modes = PhononModes.from_evec(path, primitive=self.modes.primitive)
             result = project_displacements(
-                self.frames, self.reference, path, return_complex=True
+                self.frames, self.reference, modes=modes, return_complex=True
             )
             np.testing.assert_allclose(result[4], self.expected, atol=1e-15)
 

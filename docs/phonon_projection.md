@@ -65,29 +65,19 @@ identity. The caller must preserve reference atom identities/order throughout
 the trajectory (for example by maintaining a stable atom-ID ordering). No
 reordering is inferred or performed.
 
-## Legacy `.evec` files
+## ALAMODE `.evec` files
 
-Existing positional and keyword calls and the default four outputs are unchanged:
-
-```python
-from isse import project_velocities
-
-q, qdot2, atomic_norms, errors = project_velocities(
-    trajectory, reference, "modes.evec", batch_size=100,
-)
-```
-
-The file-only path retains the historical spglib-derived primitive ordering.
-**Legacy text files contain no primitive basis positions or per-site species**;
-ISSE cannot prove that spglib's ordering matches the file. Parseval alone also
-cannot detect all ordering errors. Prefer explicit source-ordered data when
-that information is available:
+Load the file with `PhononModes.from_evec` before projecting. The file
+contains eigenvectors and the primitive lattice. Supply primitive positions,
+species, and masses in the order used to generate those eigenvectors.
+Parseval alone cannot detect all ordering errors.
 
 ```python
-from isse import PhononModes
+from isse import PhononModes, project_velocities
 from isse.io import parse_poscar
 
 primitive = parse_poscar("source_ordered_primitive.POSCAR")  # verified against ALAMODE
+primitive.masses = primitive_masses  # source-ordered masses in amu, including overrides
 modes = PhononModes.from_evec("modes.evec", primitive=primitive)
 q, qdot2, norms, errors = project_velocities(trajectory, reference, modes=modes)
 ```
@@ -221,11 +211,10 @@ Trajectory sampling, not the MD integration step, sets the projection time axis.
 ## Displacement projection / complex normal coordinates
 
 `project_displacements` and `project_velocities` share mapping, coefficients,
-the batched Numba kernel and Parseval controls in `helpers/mode_projection.py`.
-Each public workflow supplies its own vector-batch iterator; neither calls the
-other, and the shared engine never selects a physical input field. It accepts the same legacy
-`.evec` file or `PhononModes` inputs (including `from_anphon` and direct arrays),
-uses only ISSE structures, and does **not** require frame velocities.
+the batched Numba kernel and Parseval controls in `phonons/mode_projection.py`.
+Each public workflow supplies its own vector-batch iterator and takes a
+`PhononModes` object. Displacement projection uses positions and does
+**not** require frame velocities.
 
 With an equilibrium supercell `reference` and the source-ordered `modes` above:
 
@@ -294,7 +283,7 @@ For example, if the trajectory includes consistent unwrapped positions:
 
 ```python
 q, q2, norms, errors, Q = project_displacements(
-    trajectory, reference, "modes.evec",  # or modes=modes
+    trajectory, reference, modes=modes,
     position_mode="unwrapped", return_complex=True,
     parseval_tolerance=None,  # only if the supplied basis is incomplete
 )
@@ -323,7 +312,8 @@ commit [`57346cd6e00bd6277ef5a4a28f31e7c7fb2a932f`](https://github.com/ttadano/a
 
 Synthetic tests cover analytic complex Fourier projections using the required
 Numba kernel, full Parseval, Gamma/partial modes, explicit atomic order, malformed data and
-legacy equivalence. Displacement regressions also cover wrapped boundary
+equivalence between modes loaded from `.evec` and modes constructed from arrays.
+Displacement regressions also cover wrapped boundary
 crossings, explicit unwrapped origins, large excursions, triclinic cells,
 lazy batch invariance, zero displacement, fixed-cell/atom-order validation and
 an analytic coherent oscillation with matching modal velocities.

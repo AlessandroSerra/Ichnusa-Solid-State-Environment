@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
@@ -43,18 +42,17 @@ def _iter_velocity_batches(
 def project_velocities(
     trajectory: Trajectory,
     reference_atoms: Atoms,
-    evec_filepath: str | Path | PhononModes | None = None,
+    modes: PhononModes,
     batch_size: int = 100,
     parseval_tolerance: float | None = 1e-6,
     *,
-    modes: PhononModes | None = None,
     return_complex: bool = False,
 ) -> tuple:
     """Project trajectory velocities onto phonon eigenmodes using Numba.
 
     The reference is used for masses, primitive mapping and frame-independent
     coefficients. Velocity validation/batching is done here; the shared engine
-    in helpers.mode_projection performs contraction and Parseval validation.
+    in isse.phonons.mode_projection performs contraction and Parseval validation.
     Numba is required and there is no alternative projection backend.
 
     Parameters
@@ -69,18 +67,13 @@ def project_velocities(
     reference_atoms : Atoms
         Equilibrium supercell corresponding to the simulation. Masses in amu
         must be present here or in the first trajectory frame.
-    evec_filepath : str, pathlib.Path or PhononModes, optional
-        Legacy ALAMODE eigenvector file or source-independent modes. File-only
-        calls retain historical spglib mapping and assume primitive ordering
-        matches the file. Use PhononModes.from_evec for explicit source order.
+    modes : PhononModes
+        Phonon data with the primitive in its original atom order.
     batch_size : int, optional
         Maximum trajectory frames processed in each batch (default 100).
     parseval_tolerance : float or None, optional
         Maximum relative Parseval error (default 1e-6). Pass None for partial
         q/mode sets, including Gamma-only projections in multi-cell supercells.
-    modes : PhononModes, optional
-        Source-independent phonons with an explicitly ordered ISSE primitive.
-        Supply either this or evec_filepath, not both.
     return_complex : bool, optional
         Append complex modal velocities as a fifth output (default False).
 
@@ -107,8 +100,6 @@ def project_velocities(
 
     Raises
     ------
-    FileNotFoundError
-        If the ALAMODE eigenvector file does not exist.
     ValueError
         For missing/invalid masses, velocities, phonon input, nonpositive batch
         size, or an empty trajectory.
@@ -119,10 +110,9 @@ def project_velocities(
     return _project_vectors(
         trajectory,
         reference_atoms,
-        evec_filepath,
+        modes,
         batch_size,
         parseval_tolerance,
-        modes=modes,
         return_complex=return_complex,
         vector_batches=_iter_velocity_batches(
             trajectory,

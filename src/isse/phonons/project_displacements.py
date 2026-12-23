@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from pathlib import Path
 from typing import Literal
 
 import numpy as np
@@ -66,11 +65,10 @@ def _iter_displacement_batches(
 def project_displacements(
     trajectory: Trajectory,
     reference_atoms: Atoms,
-    evec_filepath: str | Path | PhononModes | None = None,
+    modes: PhononModes,
     batch_size: int = 100,
     parseval_tolerance: float | None = 1e-6,
     *,
-    modes: PhononModes | None = None,
     return_complex: bool = False,
     position_mode: PositionMode = "minimum_image",
 ) -> tuple:
@@ -95,17 +93,14 @@ def project_displacements(
         Fixed equilibrium supercell used for both atomic mapping and the
         displacement origin. Masses (amu) are taken from this structure, or
         from the first trajectory frame if absent, as for velocity projection.
-    evec_filepath : str, pathlib.Path or PhononModes, optional
-        Legacy ALAMODE file or source-independent modes. The legacy file-only
-        interface retains the historical spglib ordering assumption.
+    modes : PhononModes
+        Phonon data with the primitive in its original atom order.
     batch_size : int, optional
         Maximum frames in each batch (default 100).
     parseval_tolerance : float or None, optional
         Relative tolerance for sum(|Q|²) == sum(m_i |u_i|²), default 1e-6.
         Pass None for partial q/mode sets, including Gamma-only supercell
         projections. Partial projections are never renormalized.
-    modes : PhononModes, optional
-        Explicit source-ordered phonon data, instead of evec_filepath.
     return_complex : bool, optional
         Append complex normal coordinates Q as a fifth output (default False).
         Enable this to retain the sign/phase of coherent displacements.
@@ -159,10 +154,9 @@ def project_displacements(
     return _project_vectors(
         trajectory,
         reference_atoms,
-        evec_filepath,
+        modes,
         batch_size,
         parseval_tolerance,
-        modes=modes,
         return_complex=return_complex,
         vector_batches=_iter_displacement_batches(
             trajectory,

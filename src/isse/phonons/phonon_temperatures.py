@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from logging import getLogger
-from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
@@ -17,12 +16,10 @@ logger = getLogger("isse.phonon_temperatures")
 def calculate_temperature(
     trajectory: Trajectory,
     reference_atoms: Atoms,
-    evec_filepath: str | Path | PhononModes | None = None,
+    modes: PhononModes,
     selected_iqs: NDArray[np.int32] | None = None,
     batch_size: int = 100,
     parseval_tolerance: float | None = 1e-6,
-    *,
-    modes: PhononModes | None = None,
 ) -> dict[str, NDArray[np.float64] | float]:
     """
     Project a trajectory onto phonon modes and compute modal temperatures.
@@ -37,10 +34,8 @@ def calculate_temperature(
     reference_atoms : Atoms
         Reference structure corresponding to the supercell used for the
         molecular dynamics simulation.
-    evec_filepath : str, pathlib.Path or PhononModes, optional
-        Legacy file or source-independent phonons.
-    modes : PhononModes, optional
-        Explicit ordered phonon data, instead of evec_filepath. Partial
+    modes : PhononModes
+        Phonon data with the primitive in its original atom order. Partial
         projections require parseval_tolerance=None; their temperatures are
         kinetic-equivalent quantities, not a reconstructed system temperature.
     selected_iqs : numpy.ndarray, optional
@@ -77,10 +72,9 @@ def calculate_temperature(
     qpoints, qdot2, atomic_norms, parseval_errors = project_velocities(
         trajectory,
         reference_atoms,
-        evec_filepath,
+        modes,
         batch_size=batch_size,
         parseval_tolerance=parseval_tolerance,
-        modes=modes,
     )
 
     natoms = len(reference_atoms)
@@ -90,10 +84,7 @@ def calculate_temperature(
 
     thermal_mask = np.ones_like(mode_temperatures, dtype=bool)
     gamma = np.all(np.isclose(qpoints, np.rint(qpoints), atol=1e-8), axis=1)
-    phonon_modes = modes if modes is not None else evec_filepath
-    complete_mode_set = True
-    if isinstance(phonon_modes, PhononModes):
-        complete_mode_set = qdot2.shape[2] == 3 * len(phonon_modes.primitive)
+    complete_mode_set = qdot2.shape[2] == 3 * len(modes.primitive)
     # Only complete mode lists retain the legacy acoustic-first assumption.
     # A partial list has no source mode indices: its first entries may be optical.
     if complete_mode_set:

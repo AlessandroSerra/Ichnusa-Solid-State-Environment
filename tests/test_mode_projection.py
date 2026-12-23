@@ -11,7 +11,7 @@ from isse import (
     project_displacements,
     project_velocities,
 )
-from isse.helpers.mode_projection import _project_batch_numba, _project_vectors
+from isse.phonons.mode_projection import _project_batch_numba, _project_vectors
 from isse.structures import Atoms
 
 
@@ -57,7 +57,6 @@ class ModeProjectionTests(unittest.TestCase):
         self.assertIs(
             project_displacements.__globals__["_project_vectors"], _project_vectors
         )
-        self.assertEqual(_project_vectors.__module__, "isse.helpers.mode_projection")
 
     def test_no_backend_selection_or_fallback(self):
         for workflow in (

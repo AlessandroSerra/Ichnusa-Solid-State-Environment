@@ -298,15 +298,17 @@ mass-weighted motion of the whole system is removed before filtering by species.
 ```python
 from isse.io.read_extxyz import read_extxyz
 from isse.io.read_vasp import parse_poscar
-from isse.phonon_temperatures import calculate_temperature
+from isse import PhononModes, calculate_temperature
 
 trajectory = read_extxyz("production.xyz")
 reference = parse_poscar("POSCAR")
 
+# primitive is the source-ordered Atoms object, with explicit ALAMODE masses.
+modes = PhononModes.from_evec("modes.evec", primitive=primitive)
 results = calculate_temperature(
     trajectory=trajectory,
     reference_atoms=reference,
-    evec_filepath="modes.evec",
+    modes=modes,
     batch_size=100,
 )
 
