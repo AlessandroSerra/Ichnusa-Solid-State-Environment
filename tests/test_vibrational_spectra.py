@@ -1,12 +1,36 @@
 """Regression and analytical tests for spectral frequency grids."""
 
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 
 from isse.constants import THZ_TO_CM, PS_TO_FS
-from isse.analysis.vibrational_spectra import calculate_vdos, vibrational_density_of_states
+from isse.analysis.vibrational_spectra import (
+    calculate_vdos,
+    velocity_autocorrelation,
+    vibrational_density_of_states,
+)
+from isse.core.structures import Atoms, Trajectory
+
+
+def make_velocity_trajectory(directory, second_velocity, masses=None, *, last_masses=None):
+    path = Path(directory) / "trajectory"
+    path.touch()
+    symbols = ["Si"] if masses is None else ["Si", "O"]
+    frames = []
+    for i, velocity in enumerate((1., second_velocity)):
+        velocities = [[velocity, 0., 0.]]
+        if len(symbols) == 2:
+            velocities.append([1., 0., 0.])
+        frames.append(Atoms(
+            symbols=symbols, positions=np.zeros((len(symbols), 3)), cell=np.eye(3),
+            velocities=np.array(velocities),
+            masses=last_masses if i == 1 and last_masses is not None else masses,
+        ))
+    return Trajectory(path, range(len(frames)), lambda path, offset: frames[offset])
 
 
 def legacy_filon(corr, time_step, width=None):
@@ -115,6 +139,87 @@ class SpectralTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Nyquist"):
             calculate_vdos(np.ones(11), 1., method="filon", frequency_max=THZ_TO_CM * 1000)
 
+    def test_time_step_must_be_finite_and_positive(self):
+        with TemporaryDirectory() as directory:
+            trajectory = make_velocity_trajectory(directory, 2.)
+            with np.errstate(invalid="raise"):
+                for dt in (np.nan, np.inf, -np.inf, 0., -1.):
+                    for entry in ("vacf", "vdos"):
+                        with self.subTest(dt=dt, entry=entry):
+                            with self.assertRaisesRegex(ValueError, "time_step.*finite.*positive"):
+                                if entry == "vacf":
+                                    velocity_autocorrelation(
+                                        trajectory, time_step=dt, remove_com=False,
+                                    )
+                                else:
+                                    calculate_vdos([1., 0., 0.], dt)
+            # The lag-one average is 1*2; at zero lag it is (1**2+2**2)/2.
+            assert_allclose(
+                velocity_autocorrelation(trajectory, remove_com=False), [1., 0.8],
+            )
+            time, vacf = velocity_autocorrelation(
+                trajectory, time_step=0.5, remove_com=False,
+            )
+            assert_array_equal(time, [0., 0.5])
+            assert_allclose(vacf, [1., 0.8])
+
+    def test_vacf_rejects_non_finite_velocities(self):
+        with TemporaryDirectory() as directory, np.errstate(invalid="raise"):
+            for value in (np.nan, np.inf, -np.inf):
+                trajectory = make_velocity_trajectory(directory, value)
+                with self.subTest(value=value):
+                    with self.assertRaisesRegex(ValueError, "frame 1.*non-finite velocities"):
+                        velocity_autocorrelation(trajectory, remove_com=False)
+
+    def test_vacf_requires_finite_positive_masses_where_used(self):
+        with TemporaryDirectory() as directory, np.errstate(invalid="raise"):
+            for mass in (np.nan, np.inf, -np.inf, 0., -1.):
+                trajectory = make_velocity_trajectory(directory, 2., np.array([mass, 4.]))
+                for remove_com, mass_weighted in ((True, False), (False, True), (True, True)):
+                    with self.subTest(mass=mass, remove_com=remove_com, weighted=mass_weighted):
+                        with self.assertRaisesRegex(ValueError, "frame 0.*finite.*positive.*masses"):
+                            velocity_autocorrelation(
+                                trajectory, remove_com=remove_com, mass_weighted=mass_weighted,
+                            )
+
+    def test_vacf_checks_mass_consistency_across_frames(self):
+        with TemporaryDirectory() as directory:
+            for last_mass, message in (
+                (0., "frame 1.*finite.*positive.*masses"),
+                (2., "frame-dependent masses are not supported"),
+            ):
+                with self.subTest(last_mass=last_mass):
+                    trajectory = make_velocity_trajectory(
+                        directory, 2., np.array([1., 4.]), last_masses=np.array([last_mass, 4.]),
+                    )
+                    with self.assertRaisesRegex(ValueError, message):
+                        velocity_autocorrelation(trajectory, remove_com=False, mass_weighted=True)
+
+    def test_vacf_mass_validation_respects_group_selection(self):
+        with TemporaryDirectory() as directory:
+            trajectory = make_velocity_trajectory(directory, 2., np.array([-1., 4.]))
+            options = dict(atom_groups=[0, 1], group=1, mass_weighted=True)
+            assert_allclose(velocity_autocorrelation(trajectory, remove_com=False, **options), [1., 1.])
+            with self.assertRaisesRegex(ValueError, "frame 0.*finite.*positive.*masses"):
+                velocity_autocorrelation(trajectory, remove_com=True, **options)
+            assert_allclose(velocity_autocorrelation(trajectory, remove_com=False), [1., 6 / 7])
+
+    def test_mass_weighted_vacf_matches_analytical_result(self):
+        with TemporaryDirectory() as directory:
+            trajectory = make_velocity_trajectory(directory, 2., np.array([1., 4.]))
+            # The lag-one average is 1*2 + 4*(1*1); at zero lag it is 6.5.
+            assert_allclose(
+                velocity_autocorrelation(trajectory, remove_com=False, mass_weighted=True),
+                [1., 12 / 13],
+            )
+
+    def test_vdos_rejects_non_finite_precomputed_vacf(self):
+        for method in ("fft", "filon"):
+            for value in (np.nan, np.inf, -np.inf):
+                with self.subTest(method=method, value=value):
+                    with self.assertRaisesRegex(ValueError, "vacf.*finite"):
+                        calculate_vdos([1., 0., 0., value], 1., method=method)
+
     def test_known_peak_and_time_units(self):
         dt_fs = 0.1
         target = 1000.
@@ -132,15 +237,37 @@ class SpectralTests(unittest.TestCase):
         # Constant VACF: transform is 2 sin(omega T) / omega, with limit 2T.
         dt_fs = 1.
         duration_ps = 100 * dt_fs / PS_TO_FS
-        for step in (1e-8, 0.1):
+        for step in (1e-8, 1e-5, 1e-4, 0.1):
             frequency, spectrum = calculate_vdos(
                 np.ones(101), dt_fs, method="filon", frequency_step=step,
                 frequency_max=5 * step)
             expected = 2 * duration_ps * np.sinc(2 * frequency / THZ_TO_CM * duration_ps)
             self.assertTrue(np.isfinite(spectrum).all())
-            # The unchanged trigonometric coefficients have cancellation
-            # error at small theta outside their existing zero-limit branch.
-            assert_allclose(spectrum, expected, rtol=1e-6, atol=1e-12)
+            assert_allclose(spectrum, expected, rtol=1e-13, atol=1e-15)
+
+    def test_quadratic_correlation_across_filon_coefficient_switch(self):
+        dt_fs = 1.
+        dt_ps = dt_fs / PS_TO_FS
+        n_intervals = 20
+        duration_ps = n_intervals * dt_ps
+        u = np.linspace(0., 1., n_intervals + 1)
+        corr = 0.3 + u**2
+        # Filon's interpolant equals the quadratic. Compute its cosine transform
+        # independently with Gauss–Legendre quadrature on the entire interval.
+        nodes, weights = np.polynomial.legendre.leggauss(48)
+        u_quad = (nodes + 1.) / 2.
+        for theta in (1e-8, 0.099, 0.101):
+            with self.subTest(theta=theta):
+                step = theta * THZ_TO_CM / (2 * np.pi * dt_ps)
+                frequency, spectrum = calculate_vdos(
+                    corr, dt_fs, method="filon", frequency_step=step,
+                    frequency_max=step,
+                )
+                phase = 2 * np.pi * frequency[:, None] / THZ_TO_CM * duration_ps
+                expected = duration_ps * (
+                    np.cos(phase * u_quad) @ (weights * (0.3 + u_quad**2))
+                )
+                assert_allclose(spectrum, expected, rtol=1e-13, atol=1e-15)
 
 
 if __name__ == "__main__":

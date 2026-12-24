@@ -1,9 +1,16 @@
 # Vibrational spectra and Filon frequency grids
 
 `isse.analysis.vibrational_spectra.vibrational_density_of_states` accepts a trajectory, a VACF
-array, or a `(time, vacf)` tuple. Pass the sampling interval explicitly as
-`time_step` in **fs** (a tuple's time axis is ignored). Internally the transform
-uses ps; returned frequencies are in **cm⁻¹**.
+array, or a `(time, vacf)` tuple. Pass a finite, positive sampling interval
+explicitly as `time_step` in **fs** (a tuple's time axis is ignored).
+Non-finite VACF samples and trajectory velocities raise `ValueError`.
+`velocity_autocorrelation` also requires a finite, positive `time_step` when
+provided; omit it to return the VACF without a time axis. Internally the
+transform uses ps; returned frequencies are in **cm⁻¹**.
+
+For a VACF computed from a trajectory, center-of-mass removal requires finite,
+strictly positive masses for all atoms, before group selection. If only mass
+weighting is enabled, this requirement applies to the selected atoms.
 
 ```python
 from isse.analysis.vibrational_spectra import vibrational_density_of_states
@@ -31,8 +38,8 @@ for precomputed VACFs.
 
 ## Grid defaults and limits
 
-- Both options omitted (`None`): preserve the original Filon grid and results,
-  including its historical above-Nyquist frequency range. FFT is unchanged.
+- Both options omitted (`None`): use the original Filon grid, including its
+  historical above-Nyquist frequency range. FFT is unchanged.
 - Only `frequency_step`: use this positive, finite spacing and stop at the
   last multiple at or below Nyquist.
 - Only `frequency_max`: retain the original Filon spacing, `THZ_TO_CM / T_ps`,
@@ -56,8 +63,10 @@ broad or unresolved peaks even on a finely sampled grid.
 
 Filon integration retains an even number of time intervals: for an even
 sample count it drops the final VACF sample, as before. `T_ps` is the retained
-duration. Gaussian damping, endpoint treatment, spectral normalization, and
-the existing Filon coefficients are unchanged. The existing small-angle
-coefficient evaluation retains its floating-point cancellation limitations;
-custom grids do not change the quadrature formula. Runtime scales as the
-number of retained samples times the number of requested frequencies.
+duration. Filon integrates the piecewise quadratic interpolant against the
+cosine kernel. When the phase advance per time step `theta = omega * dt`
+satisfies `abs(theta) < 0.1`, the coefficients are evaluated via Taylor
+series to avoid subtracting nearly equal trigonometric terms. This changes
+neither the quadrature rule nor its endpoint treatment, Gaussian damping,
+or spectral normalization. Runtime scales as the number of retained samples
+times the number of requested frequencies.

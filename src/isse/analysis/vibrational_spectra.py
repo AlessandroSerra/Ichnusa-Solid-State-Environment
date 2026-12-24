@@ -7,7 +7,7 @@ from numpy.typing import NDArray
 from numba import njit, prange
 
 from ..core.constants import THZ_TO_CM, PS_TO_FS, masses_from_symbols
-from ..core.structures import Trajectory
+from ..core.structures import Atoms, Trajectory
 
 TWO_PI = 2.0 * np.pi
 
@@ -30,7 +30,7 @@ def velocity_autocorrelation(
     ----------
     trajectory
         Lazy :class:`~isse.structures.Trajectory` with at least two frames.
-        Each frame must contain velocities. Frames are read one by one while
+        Each frame must contain finite velocities. Frames are read one by one while
         building the velocity array required by the FFT.
     atom_groups
         Optional per-atom group labels with shape ``(n_atoms,)``. For example,
@@ -43,12 +43,14 @@ def velocity_autocorrelation(
         Number of correlation points to return. Defaults to ``n_frames``.
     mass_weighted
         If ``True``, calculate the autocorrelation of ``sqrt(mass) * velocity``.
+        The masses of the selected atoms must be finite and strictly positive.
     remove_com
         If ``True``, remove the instantaneous center-of-mass velocity of all
-        atoms before selecting ``group``.
+        atoms before selecting ``group``. All atomic masses must then be finite
+        and strictly positive.
     time_step
-        Optional time step between frames, in ISSE internal time units (fs). If
-        provided, the function returns ``(time, vacf)``.
+        Optional finite, positive time step between frames, in fs. If provided,
+        the function returns ``(time, vacf)``.
     batch_size
         Number of lazy trajectory frames collected per batch before the FFT.
         The VACF FFT still requires the selected velocity time series to be
@@ -66,9 +68,26 @@ def velocity_autocorrelation(
         Returns ``vacf`` when ``time_step`` is not provided. Returns
         ``(time, vacf)`` when ``time_step`` is provided.
     """
+    if time_step is not None:
+        _validate_time_step(time_step)
+
+    if len(trajectory) < 2:
+        raise ValueError("trajectory must contain at least two frames")
+    if batch_size < 1:
+        raise ValueError("batch_size must be positive")
+
+    first = trajectory[0]
+    indices = _select_group_indices(
+        atom_groups=atom_groups, group=group, n_atoms=len(first),
+    )
+    mass_selection = None
+    if remove_com or (mass_weighted and indices is None):
+        mass_selection = slice(None)
+    elif mass_weighted:
+        mass_selection = indices
+
     velocities, masses = _collect_velocities_and_masses(
-        trajectory,
-        batch_size=batch_size,
+        trajectory, first, batch_size=batch_size, mass_selection=mass_selection,
     )
 
     if remove_com:
@@ -76,11 +95,6 @@ def velocity_autocorrelation(
     else:
         velocities = velocities.copy()
 
-    indices = _select_group_indices(
-        atom_groups=atom_groups,
-        group=group,
-        n_atoms=velocities.shape[1],
-    )
     if indices is not None:
         velocities = velocities[:, indices, :]
         masses = masses[indices]
@@ -93,10 +107,7 @@ def velocity_autocorrelation(
 
     if time_step is None:
         return vacf
-    if time_step <= 0:
-        raise ValueError("time_step must be positive")
-    time = np.arange(vacf.shape[0], dtype=np.float64) * float(time_step)
-    return time, vacf
+    return _prepare_time_axis(time_step=time_step, n=vacf.size), vacf
 
 
 def vibrational_density_of_states(
@@ -123,13 +134,12 @@ def vibrational_density_of_states(
     Parameters
     ----------
     data
-        Either a lazy :class:`~isse.structures.Trajectory`, a VACF array, or the
+        Either a lazy :class:`~isse.structures.Trajectory`, a finite VACF array, or the
         ``(time, vacf)`` tuple returned by :func:`velocity_autocorrelation` when
         called with ``time_step``. Any stored time axis is ignored; pass
         ``time_step`` explicitly.
     time_step
-        Time step between frames or VACF points, in ISSE internal time units
-        (fs).
+        Finite, positive time step between frames or VACF points, in fs.
     atom_groups, group, max_correlation_len, mass_weighted, remove_com, batch_size
         Options used only when ``data`` is a trajectory and the VACF must be
         calculated first. The internally calculated VACF is always normalized
@@ -178,6 +188,7 @@ def vibrational_density_of_states(
     tuple[NDArray[np.float64], NDArray[np.float64]]
         ``(frequency, spectrum)``, with ``frequency`` in cm^-1.
     """
+    _validate_time_step(time_step)
     method_normalized = method.lower()
     if method_normalized not in ("fft", "filon"):
         raise ValueError("method must be 'fft' or 'filon'")
@@ -396,21 +407,19 @@ def _prepare_vdos_input(
         corr = np.asarray(data[1], dtype=np.float64).reshape(-1)
     else:
         corr = np.asarray(data, dtype=np.float64).reshape(-1)
+    if not np.isfinite(corr).all():
+        raise ValueError("vacf must contain only finite values")
     times = _prepare_time_axis(time_step=time_step, n=corr.size)
     return corr, times
 
 
 def _collect_velocities_and_masses(
     frames: Trajectory,
+    first: Atoms,
     *,
     batch_size: int,
+    mass_selection: slice | NDArray[np.int32] | None,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    if len(frames) < 2:
-        raise ValueError("trajectory must contain at least two frames")
-    if batch_size < 1:
-        raise ValueError("batch_size must be positive")
-
-    first = frames[0]
     reference_symbols = list(first.symbols)
     n_frames = len(frames)
     n_atoms = len(first)
@@ -423,6 +432,8 @@ def _collect_velocities_and_masses(
     )
     if masses.shape != (n_atoms,):
         raise ValueError("masses must have shape (n_atoms,)")
+    if mass_selection is not None:
+        _validate_vacf_masses(masses[mass_selection], iframe=0)
 
     for start in range(0, n_frames, batch_size):
         stop = min(start + batch_size, n_frames)
@@ -443,10 +454,19 @@ def _collect_velocities_and_masses(
             if frame_masses.shape != (n_atoms,):
                 raise ValueError(f"frame {iframe} masses have invalid shape")
             if not np.allclose(frame_masses, masses, rtol=0.0, atol=0.0):
+                if mass_selection is not None:
+                    _validate_vacf_masses(frame_masses[mass_selection], iframe=iframe)
                 raise ValueError("frame-dependent masses are not supported")
             velocities[iframe] = atoms.velocities
+            if not np.isfinite(velocities[iframe]).all():
+                raise ValueError(f"frame {iframe} contains non-finite velocities")
 
     return velocities, masses
+
+
+def _validate_vacf_masses(masses: NDArray[np.float64], *, iframe: int) -> None:
+    if not np.isfinite(masses).all() or np.any(masses <= 0.0):
+        raise ValueError(f"frame {iframe}: VACF requires finite, strictly positive masses")
 
 
 def _select_group_indices(
@@ -526,13 +546,16 @@ def _vacf_fft_core(
     return vacf.astype(np.float64, copy=False)
 
 
+def _validate_time_step(time_step: float) -> None:
+    if not np.isfinite(time_step) or time_step <= 0:
+        raise ValueError("time_step must be finite and positive")
+
+
 def _prepare_time_axis(
     *,
     time_step: float,
     n: int,
 ) -> NDArray[np.float64]:
-    if time_step <= 0:
-        raise ValueError("time_step must be positive")
     return np.arange(n, dtype=np.float64) * float(time_step)
 
 
@@ -553,16 +576,42 @@ def _filon_cosine_transform(
     for nu in prange(out.size):
         omega = float(nu) * delta_omega
         theta = omega * dt
-        sin_theta = np.sin(theta)
-        cos_theta = np.cos(theta)
+        theta2 = theta * theta
+        theta3 = theta2 * theta
 
-        if abs(theta) < 1.0e-9:
-            alpha = 0.0
-            beta = 2.0 / 3.0
-            gamma = 4.0 / 3.0
+        if abs(theta) < 0.1:
+            # The trigonometric numerators cancel near zero. Evaluate the
+            # Taylor series in theta**2 after factoring theta**3 from alpha.
+            alpha = theta3 * (
+                2.0 / 45.0 + theta2 * (
+                    -2.0 / 315.0 + theta2 * (
+                        2.0 / 4725.0 + theta2 * (
+                            -8.0 / 467775.0 + theta2 * (4.0 / 8513505.0)
+                        )
+                    )
+                )
+            )
+            beta = 2.0 / 3.0 + theta2 * (
+                2.0 / 15.0 + theta2 * (
+                    -4.0 / 105.0 + theta2 * (
+                        2.0 / 567.0 + theta2 * (
+                            -4.0 / 22275.0 + theta2 * (4.0 / 675675.0)
+                        )
+                    )
+                )
+            )
+            gamma = 4.0 / 3.0 + theta2 * (
+                -2.0 / 15.0 + theta2 * (
+                    1.0 / 210.0 + theta2 * (
+                        -1.0 / 11340.0 + theta2 * (
+                            1.0 / 997920.0 - theta2 / 129729600.0
+                        )
+                    )
+                )
+            )
         else:
-            theta2 = theta * theta
-            theta3 = theta2 * theta
+            sin_theta = np.sin(theta)
+            cos_theta = np.cos(theta)
             alpha = (
                 theta2 + theta * sin_theta * cos_theta - 2.0 * sin_theta**2
             ) / theta3
