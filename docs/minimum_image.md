@@ -56,9 +56,13 @@ criterion for choosing the fast path.
 - For an orthogonal basis, the squared Cartesian distance separates into three
   independent terms. The kernel subtracts the nearest integer from each
   fractional coordinate with `rint`.
-- For an oblique basis, the kernel wraps the fractional coordinates into the
-  reduced cell with `floor` and enumerates its 27 neighboring offsets, including
-  the origin. To decide whether a candidate improves on the current vector
+- For an oblique basis, the kernel uses `rint` to select the initial lattice
+  translation and subtracts it from the Cartesian displacement. In the default
+  round-to-nearest mode this centers the fractional coordinates in
+  `[-0.5, 0.5]`. The kernel tests all 27 offsets around this centered image,
+  including the origin. Centering lets the search reach images up to two lattice
+  shifts away from a point wrapped into `[0, 1)` with `floor`. To decide whether
+  a candidate improves on the current vector
   `best`, it evaluates the squared-length change as
   `h @ (2 * best + h)`, where `h` is the difference between the two lattice
   translations. Large components shared by both candidates then contribute

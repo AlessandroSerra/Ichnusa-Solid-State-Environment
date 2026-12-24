@@ -7,6 +7,7 @@ from isse._cpp import mic_displacements
 from isse.helpers import minimum_image_distances, unwrap_trajectory
 from isse.helpers.geometry import (
     _is_orthorhombic,
+    minimum_image_displacements,
     pairwise_displacements_mic,
     pairwise_distances_mic,
 )
@@ -152,6 +153,20 @@ def test_pairwise_distances_mic_accepts_strided_and_empty_positions():
         pairwise_distances_mic(positions, cell), [[0, 1], [1, 0]]
     )
     assert pairwise_distances_mic(positions[:0], cell).shape == (0, 0)
+
+
+def test_minimum_image_displacements_can_shift_two_cells_from_floor_wrapping():
+    cell = np.array([[1.0, 0, 0], [-0.49, 10, 0], [-0.49, -4.9, 100]])
+    displacement = np.array([0.99, 0.30, 0.51]) @ cell
+
+    # The unique nearest image has lattice shift (-2, -1, -1).
+    # A 27-neighbor search centered by floor cannot reach it.
+    np.testing.assert_allclose(
+        minimum_image_displacements(displacement, cell),
+        [-0.4269, -4.599, -49.0],
+        rtol=0,
+        atol=1e-12,
+    )
 
 
 def test_pairwise_displacements_mic_in_anisotropic_cell():
