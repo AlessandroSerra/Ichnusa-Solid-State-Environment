@@ -5,7 +5,7 @@ import unittest
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 
-from isse.constants import HZ_TO_CM, PS_TO_FS
+from isse.constants import THZ_TO_CM, PS_TO_FS
 from isse.spectral import calculate_vdos, vibrational_density_of_states
 
 
@@ -33,7 +33,7 @@ def legacy_filon(corr, time_step, width=None):
         odd = np.sum(values[1::2] * np.cos(theta * np.arange(1, n, 2)))
         result.append(2 * dt * (a * values[n] * np.sin(nu * dw * n * dt)
                                 + b * even + g * odd))
-    return np.arange(n + 1) * dw / (2 * np.pi) * HZ_TO_CM, np.array(result)
+    return np.arange(n + 1) * dw / (2 * np.pi) * THZ_TO_CM, np.array(result)
 
 
 class SpectralTests(unittest.TestCase):
@@ -61,7 +61,7 @@ class SpectralTests(unittest.TestCase):
                 values[[0, -1]] *= 0.5
                 frequency, spectrum = calculate_vdos(
                     corr, 0.1, gaussian_filter_width=width)
-                assert_array_equal(frequency, np.fft.rfftfreq(size, 0.1 / PS_TO_FS) * HZ_TO_CM)
+                assert_array_equal(frequency, np.fft.rfftfreq(size, 0.1 / PS_TO_FS) * THZ_TO_CM)
                 assert_array_equal(spectrum, 2 * (0.1 / PS_TO_FS) * np.fft.rfft(values).real)
 
     def test_custom_grid_and_wrapper(self):
@@ -79,7 +79,7 @@ class SpectralTests(unittest.TestCase):
 
     def test_single_grid_options(self):
         corr = np.ones(101)
-        nyquist = HZ_TO_CM / (2 * 0.1 / PS_TO_FS)
+        nyquist = THZ_TO_CM / (2 * 0.1 / PS_TO_FS)
         frequency, spectrum = calculate_vdos(corr, 0.1, method="filon", frequency_step=1000.)
         assert_array_equal(frequency, np.arange(int(nyquist // 1000) + 1) * 1000.)
         self.assertEqual(frequency.shape, spectrum.shape)
@@ -91,7 +91,7 @@ class SpectralTests(unittest.TestCase):
 
     def test_matching_frequencies_and_damping(self):
         corr = np.random.default_rng(3).normal(size=101)
-        step = HZ_TO_CM / (100 * 0.1 / PS_TO_FS)
+        step = THZ_TO_CM / (100 * 0.1 / PS_TO_FS)
         for width in (None, 4.):
             old_frequency, old_spectrum = calculate_vdos(
                 corr, 0.1, method="filon", gaussian_filter_width=width)
@@ -113,13 +113,13 @@ class SpectralTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "filon"):
                 calculate_vdos(np.ones(11), 0.1, **options)
         with self.assertRaisesRegex(ValueError, "Nyquist"):
-            calculate_vdos(np.ones(11), 1., method="filon", frequency_max=HZ_TO_CM * 1000)
+            calculate_vdos(np.ones(11), 1., method="filon", frequency_max=THZ_TO_CM * 1000)
 
     def test_known_peak_and_time_units(self):
         dt_fs = 0.1
         target = 1000.
         times_ps = np.arange(10001) * dt_fs / PS_TO_FS
-        corr = np.cos(2 * np.pi * target / HZ_TO_CM * times_ps)
+        corr = np.cos(2 * np.pi * target / THZ_TO_CM * times_ps)
         for width in (None, 4.):
             frequency, spectrum = calculate_vdos(
                 corr, dt_fs, method="filon", frequency_step=10.,
@@ -136,7 +136,7 @@ class SpectralTests(unittest.TestCase):
             frequency, spectrum = calculate_vdos(
                 np.ones(101), dt_fs, method="filon", frequency_step=step,
                 frequency_max=5 * step)
-            expected = 2 * duration_ps * np.sinc(2 * frequency / HZ_TO_CM * duration_ps)
+            expected = 2 * duration_ps * np.sinc(2 * frequency / THZ_TO_CM * duration_ps)
             self.assertTrue(np.isfinite(spectrum).all())
             # The unchanged trigonometric coefficients have cancellation
             # error at small theta outside their existing zero-limit branch.

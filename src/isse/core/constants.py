@@ -7,7 +7,7 @@ from numpy.typing import NDArray
 ANGSTROM_TO_BOHR: float = 1.8897259886
 BOHR_TO_ANGSTROM: float = 0.5291772106
 AMU_A2_FS2_TO_EV: float = 103.64269653
-HZ_TO_CM: float = 33.3564095198
+THZ_TO_CM: float = 33.3564095198
 KB_EV_K: float = 8.617333262e-5
 KCAL_MOL_TO_EV: float = 0.0433641
 PS_TO_FS: float = 1e3

@@ -35,7 +35,7 @@ for precomputed VACFs.
   including its historical above-Nyquist frequency range. FFT is unchanged.
 - Only `frequency_step`: use this positive, finite spacing and stop at the
   last multiple at or below Nyquist.
-- Only `frequency_max`: retain the original Filon spacing, `HZ_TO_CM / T_ps`,
+- Only `frequency_max`: retain the original Filon spacing, `THZ_TO_CM / T_ps`,
   but stop at the last multiple at or below the requested maximum.
 - Both supplied: start at zero and include each spacing multiple not exceeding
   the maximum. A maximum of zero returns just the zero-frequency value.
@@ -44,14 +44,14 @@ for precomputed VACFs.
 only with `method="filon"`; supplying either option to FFT raises `ValueError`.
 Explicit custom maxima above Nyquist also raise `ValueError`. In these unit
 conventions the Nyquist wavenumber is
-`HZ_TO_CM / (2 * time_step / PS_TO_FS)`. Frequencies above it do not represent
+`THZ_TO_CM / (2 * time_step / PS_TO_FS)`. Frequencies above it do not represent
 independent physical information from the sampled VACF.
 
 ## Grid spacing is not spectral resolution
 
 A finer grid samples the finite-duration cosine transform more densely, but
 **does not improve intrinsic spectral resolution**, whose scale is set by
-inverse VACF duration (`HZ_TO_CM / T_ps` in cm⁻¹). A short VACF still produces
+inverse VACF duration (`THZ_TO_CM / T_ps` in cm⁻¹). A short VACF still produces
 broad or unresolved peaks even on a finely sampled grid.
 
 Filon integration retains an even number of time intervals: for an even

@@ -6,7 +6,7 @@ import numpy as np
 from numpy.typing import NDArray
 from numba import njit, prange
 
-from ..core.constants import HZ_TO_CM, PS_TO_FS, masses_from_symbols
+from ..core.constants import THZ_TO_CM, PS_TO_FS, masses_from_symbols
 from ..core.structures import Trajectory
 
 TWO_PI = 2.0 * np.pi
@@ -149,7 +149,7 @@ def vibrational_density_of_states(
     frequency_max
         Finite, non-negative upper bound in cm^-1 (Filon only). If only
         ``frequency_step`` is supplied, defaults to Nyquist:
-        ``HZ_TO_CM / (2 * time_step / PS_TO_FS)``. Explicit bounds above
+        ``THZ_TO_CM / (2 * time_step / PS_TO_FS)``. Explicit bounds above
         Nyquist raise ValueError. The grid starts at zero and stops at the
         last spacing multiple not exceeding the bound. If both options are
         None, the legacy grid, including its above-Nyquist range, is unchanged.
@@ -284,7 +284,7 @@ def _vdos_fft(
     values[0] *= 0.5
     values[-1] *= 0.5
     spectrum = 2.0 * dt_ps * np.real(np.fft.rfft(values))
-    frequency = np.fft.rfftfreq(n_points, d=dt_ps) * HZ_TO_CM
+    frequency = np.fft.rfftfreq(n_points, d=dt_ps) * THZ_TO_CM
     return frequency.astype(np.float64, copy=False), spectrum.astype(
         np.float64, copy=False
     )
@@ -316,16 +316,16 @@ def _vdos_filon(
     if frequency_step is None and frequency_max is None:
         # Preserve the legacy grid, including its above-Nyquist range.
         angular_frequency = np.arange(n_intervals + 1, dtype=np.float64) * delta_omega
-        frequency = angular_frequency / TWO_PI * HZ_TO_CM
+        frequency = angular_frequency / TWO_PI * THZ_TO_CM
     else:
-        nyquist_frequency = HZ_TO_CM / (2.0 * dt_ps)
+        nyquist_frequency = THZ_TO_CM / (2.0 * dt_ps)
         if frequency_max is None:
             frequency_max = nyquist_frequency
         elif frequency_max > nyquist_frequency:
             raise ValueError("frequency_max must not exceed the Nyquist frequency")
         if frequency_step is None:
-            frequency_step = HZ_TO_CM / t_max_ps
-        delta_omega = TWO_PI * frequency_step / HZ_TO_CM
+            frequency_step = THZ_TO_CM / t_max_ps
+        delta_omega = TWO_PI * frequency_step / THZ_TO_CM
         # Try one extra multiple to handle division roundoff, then enforce
         # the requested upper bound on the actual floating-point grid.
         n_frequencies = int(np.floor(frequency_max / frequency_step)) + 1
