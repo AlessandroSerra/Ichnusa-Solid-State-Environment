@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <exception>
 #include <numbers>
 #include <span>
 #include <stdexcept>
@@ -88,6 +89,8 @@ void run_frame_jobs(std::size_t n_frames, std::size_t n_threads, Job job) {
 
   const std::size_t frame_batches = n_frames / n_threads;
   const std::size_t frame_batches_residual = n_frames % n_threads;
+  // Error slots must outlive the workers, including during stack unwinding.
+  std::vector<std::exception_ptr> errors(n_threads);
   std::vector<std::jthread> threads;
   threads.reserve(n_threads);
 
@@ -97,12 +100,23 @@ void run_frame_jobs(std::size_t n_frames, std::size_t n_threads, Job job) {
 
     const std::size_t end =
         begin + frame_batches + (k < frame_batches_residual ? 1 : 0);
-    threads.emplace_back(job, begin, end);
+    threads.emplace_back([job, begin, end, k, &errors]() mutable {
+      try {
+        job(begin, end);
+      } catch (...) {
+        errors[k] = std::current_exception();
+      }
+    });
     begin = end;
   }
 
   for (auto &t : threads) {
     t.join();
+  }
+  for (const auto &error : errors) {
+    if (error) {
+      std::rethrow_exception(error);
+    }
   }
 }
 
@@ -138,6 +152,11 @@ std::size_t validate_rdf_batch(std::span<const double> positions, double r_max,
   if (n_atoms <= 1) {
     throw std::invalid_argument(
         "Unable to compute RDF with less than two atoms");
+  }
+  if (!std::ranges::all_of(positions, [](double value) {
+        return std::isfinite(value);
+      })) {
+    throw std::invalid_argument("RDF positions must be finite");
   }
 
   return n_atoms;

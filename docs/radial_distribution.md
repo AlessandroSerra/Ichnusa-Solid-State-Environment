@@ -31,9 +31,10 @@ rdf = calculate_rdf(atoms, r_max=6.0, n_bins=2)
 
 Positions are Cartesian and have shape `(n_atoms, 3)`. Lattice vectors are
 the rows of the `(3, 3)` cell matrix. The cell must be finite and numerically
-full rank, and positions must be finite. Use the same length unit for the
-positions, cell, and `r_max`. For coordinates in ångströms, `r_max` and `r`
-are also in ångströms.
+full rank. Both RDF kernels reject non-finite positions with `ValueError`
+instead of silently dropping pairs. Use the same length unit for the positions,
+cell, and `r_max`. For coordinates in ångströms, `r_max` and `r` are also in
+ångströms.
 
 ## Periodic distances and radial shells
 

@@ -142,6 +142,75 @@ class RDFTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'requires explicit partial=True'):
             calculate_rdf(atoms, 3., 3, species_pairs=[('Si', 'O')])
 
+    def test_native_total_and_partial_rdf_reject_non_finite_positions(self):
+        cell = 10. * np.eye(3)
+        cell_inv = np.linalg.inv(cell)
+        positions = np.array([[[0., 0., 0.], [1.5, 0., 0.]]])
+        species_ids = np.array([0, 1], dtype=np.int64)
+        pair_matrix = np.array([[-1, 0], [0, -1]], dtype=np.int64)
+        native_calls = {
+            "total": (_cpp.compute_rdf, ()),
+            "partial": (_cpp.compute_partial_rdf, (species_ids, pair_matrix, 2, 1)),
+        }
+        for value in (np.nan, np.inf, -np.inf):
+            positions[0, 1, 0] = value
+            for kind, (compute, args) in native_calls.items():
+                with self.subTest(value=value, kind=kind):
+                    with self.assertRaisesRegex(ValueError, "RDF positions must be finite"):
+                        compute(positions, cell, cell_inv, True, 2., 2, *args)
+
+    def test_rdf_rejects_non_finite_positions_in_later_batches(self):
+        cell = 10. * np.eye(3)
+        first = Atoms(
+            symbols=["Si", "O"], cell=cell, positions=np.array([[0., 0., 0.], [1.5, 0., 0.]]),
+        )
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "trajectory"
+            path.touch()
+            for value in (np.nan, np.inf, -np.inf):
+                second = Atoms(
+                    symbols=first.symbols, cell=cell,
+                    positions=np.array([[0., 0., 0.], [value, 0., 0.]]),
+                )
+                frames = (first, second)
+                trajectory = Trajectory(path, range(len(frames)), lambda path, offset: frames[offset])
+                for partial in (False, True):
+                    with self.subTest(value=value, partial=partial):
+                        with self.assertRaisesRegex(ValueError, "RDF positions must be finite"):
+                            calculate_rdf(trajectory, 2., 2, batch_size=1, partial=partial)
+
+    def test_native_partial_rdf_validates_species_and_pair_indices(self):
+        positions = np.array([[[0., 0., 0.], [1., 0., 0.]]])
+        cell = 10. * np.eye(3)
+        cell_inv = np.linalg.inv(cell)
+        valid = dict(
+            species_ids=np.array([0, 1], dtype=np.int64),
+            pair_matrix=np.array([[-1, 0], [0, -1]], dtype=np.int64),
+            n_species=2,
+            n_pairs=1,
+        )
+
+        centers, rdf = _cpp.compute_partial_rdf(
+            positions, cell, cell_inv, True, 2., 2, **valid,
+        )
+        shell_volume = (4 * np.pi / 3) * (2**3 - 1)
+        assert_array_equal(centers, [0.5, 1.5])
+        assert_allclose(rdf, [[[0., 10**3 / shell_volume]]])
+
+        cases = {
+            "negative species ID": dict(species_ids=np.array([-1, 1], dtype=np.int64)),
+            "species ID above range": dict(species_ids=np.array([0, 2], dtype=np.int64)),
+            "invalid pair sentinel": dict(pair_matrix=np.full((2, 2), -2, dtype=np.int64)),
+            "pair ID above range": dict(pair_matrix=np.array([[-1, 1], [1, -1]], dtype=np.int64)),
+            "zero species": dict(n_species=0, pair_matrix=np.empty((0, 0), dtype=np.int64)),
+            "zero pairs": dict(n_pairs=0),
+        }
+        for case, overrides in cases.items():
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                _cpp.compute_partial_rdf(
+                    positions, cell, cell_inv, True, 2., 2, **(valid | overrides),
+                )
+
     def test_single_atom(self):
         atoms = Atoms(symbols=['Si'], cell=np.eye(3) * 8, positions=np.zeros((1, 3)))
         with self.assertRaisesRegex(ValueError, 'less than two atoms'):
