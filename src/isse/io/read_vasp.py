@@ -21,7 +21,11 @@ def parse_poscar(filename: str | Path) -> Atoms:
         - masses: atomic mass units
 
     Direct coordinates are interpreted as fractional coordinates and are
-    converted to Cartesian coordinates using the POSCAR cell.
+    converted to Cartesian coordinates using the POSCAR cell. This reader
+    requires a coordinate mode starting with ``D`` (Direct) or ``C``/``K``
+    (Cartesian), case-insensitively. Unlike VASP, it does not interpret other
+    mode names as Direct. If the optional Selective dynamics line is present,
+    the position flags are ignored and a warning is logged.
 
     Parameters
     ----------
@@ -36,7 +40,8 @@ def parse_poscar(filename: str | Path) -> Atoms:
     Raises
     ------
     ValueError
-        If an invalid coordinate type is encountered.
+        If a species count is negative, the coordinate type is invalid,
+        or a position row is missing or incomplete.
     """
     filepath = Path(filename)
 
@@ -58,17 +63,30 @@ def parse_poscar(filename: str | Path) -> Atoms:
 
         species = file.readline().split()
         atoms_per_species = list(map(int, file.readline().split()))
+        if any(count < 0 for count in atoms_per_species):
+            raise ValueError("POSCAR species counts must be non-negative.")
         n_atoms = int(sum(atoms_per_species))
 
         coords_type = file.readline().strip().lower()
-
-        if coords_type.startswith("s"):
+        has_selective_dynamics = coords_type.startswith("s")
+        if has_selective_dynamics:
             coords_type = file.readline().strip().lower()
 
-        raw_positions = np.asarray(
-            [list(map(float, file.readline().split()[:3])) for _ in range(n_atoms)],
-            dtype=np.float64,
-        )
+        if not coords_type.startswith(("d", "c", "k")):
+            raise ValueError(f"{coords_type!r} is not a valid POSCAR coordinate format.")
+
+        position_rows: list[list[float]] = []
+        for ion_index in range(1, n_atoms + 1):
+            line = file.readline()
+            if not line:
+                raise ValueError(f"Missing POSCAR position row for ion {ion_index}.")
+            fields = line.split()
+            if len(fields) < 3:
+                raise ValueError(
+                    f"POSCAR position row for ion {ion_index} must contain at least three coordinates."
+                )
+            position_rows.append(list(map(float, fields[:3])))
+        raw_positions = np.asarray(position_rows, dtype=np.float64)
 
     symbols: list[str] = []
 
@@ -82,24 +100,17 @@ def parse_poscar(filename: str | Path) -> Atoms:
 
     if coords_type.startswith("d"):
         positions = raw_positions @ cell
-
-    elif coords_type.startswith("c") or coords_type.startswith("k"):
+    else:
         positions = raw_positions * cell_scaling_factor
 
-    elif coords_type.startswith("s"):
-        logger.warning("Selective dynamics informations are currently ignored.")
-
-    else:
-        raise ValueError(f"{coords_type!r} is not a valid POSCAR coordinate format.")
-
-    logger.info(f"Succesfully loaded atomic configuration from {filepath}")
-
-    info = {"header": header}
-
-    return Atoms(
+    atoms = Atoms(
         symbols=symbols,
         cell=cell,
         positions=positions,
         masses=masses,
-        info=info,
+        info={"header": header},
     )
+    if has_selective_dynamics:
+        logger.warning("Selective dynamics flags are ignored.")
+    logger.info(f"Succesfully loaded atomic configuration from {filepath}")
+    return atoms
