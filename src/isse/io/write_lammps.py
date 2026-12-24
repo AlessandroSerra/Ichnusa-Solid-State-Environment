@@ -67,9 +67,7 @@ def write_lammps_data(
 
         if atoms.velocities is not None:
             velocities = _velocities_to_lammps(atoms.velocities, units)
-            # Keep the section header immediately after the Atoms rows because
-            # the current ISSE LAMMPS data parser looks at the next line only.
-            file.write("Velocities\n\n")
+            file.write("\nVelocities\n\n")
             for index, velocity in enumerate(velocities, start=1):
                 file.write(
                     f"{index} {velocity[0]:.16g} {velocity[1]:.16g} "

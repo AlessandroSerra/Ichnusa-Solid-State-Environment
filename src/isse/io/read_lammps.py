@@ -3,11 +3,16 @@ from __future__ import annotations
 from functools import partial
 from logging import getLogger
 from pathlib import Path
-from typing import Sequence
+from collections.abc import Sequence
 
 import numpy as np
 
-from ..core.constants import KCAL_MOL_TO_EV, PS_TO_FS, mass_from_symbol, symbol_from_mass
+from ..core.constants import (
+    KCAL_MOL_TO_EV,
+    PS_TO_FS,
+    mass_from_symbol,
+    symbol_from_mass,
+)
 from ..core.structures import Atoms, Trajectory
 
 logger = getLogger(__name__)
@@ -75,6 +80,15 @@ def parse_lammps(
         raise ValueError(
             f"{format} is not a supported LAMMPS format. Specify either 'dump' or 'data'"
         )
+
+
+def _atom_id_order(ids: np.ndarray, section: str) -> np.ndarray:
+    """Return the permutation to ascending atom IDs, rejecting ambiguous rows."""
+    order = np.argsort(ids)
+    sorted_ids = ids[order]
+    if np.any(sorted_ids[1:] == sorted_ids[:-1]):
+        raise ValueError(f"Duplicate atom ID in LAMMPS {section}")
+    return order
 
 
 def parse_lammps_data(
@@ -202,17 +216,29 @@ def parse_lammps_data(
                 float(fields[4]),
             ]
 
-        next_line = file.readline()
+        ids = np.asarray(atom_ids, dtype=np.int64)
+        order = _atom_id_order(ids, "Atoms section")
 
-        if "velocities" in next_line.strip().lower():
-            file.readline()
-            velocities = np.asarray(
-                [
-                    list(map(float, file.readline().split()[1:4]))
-                    for _ in range(n_atoms)
-                ],
-                dtype=np.float64,
-            )
+        section = ""
+        for line in file:
+            section = line.partition("#")[0].strip()
+            if section:
+                break
+        if section.lower() == "velocities":
+            file.readline()  # LAMMPS skips the line following the section header.
+            velocity_ids = np.empty(n_atoms, dtype=np.int64)
+            velocities = np.empty((n_atoms, 3), dtype=np.float64)
+            for index in range(n_atoms):
+                fields = file.readline().partition("#")[0].split()
+                if len(fields) != 4:
+                    raise ValueError(f"Invalid Velocities row {index + 1}")
+                velocity_ids[index] = int(fields[0])
+                velocities[index] = fields[1:4]
+
+            velocity_order = _atom_id_order(velocity_ids, "Velocities section")
+            if not np.array_equal(velocity_ids[velocity_order], ids[order]):
+                raise ValueError("Atom IDs in Velocities must match the Atoms section")
+            velocities = velocities[velocity_order]
 
     if "metal" in header.lower():
         time_factor = PS_TO_FS
@@ -230,16 +256,13 @@ def parse_lammps_data(
 
     cell, origin = _parse_lammps_data_box(box_lines)
 
-    order = np.argsort(np.asarray(atom_ids, dtype=np.int32))
     atom_types_ordered = np.asarray(atom_types, dtype=np.int32)[order]
     positions_ordered = np.ascontiguousarray(
         positions[order] - origin, dtype=np.float64
     )
 
     if velocities is not None:
-        velocities_ordered = np.ascontiguousarray(velocities[order] / time_factor)
-    else:
-        velocities_ordered = None
+        velocities /= time_factor
 
     if symbols is not None:
         if len(symbols) != n_atom_types:
@@ -271,7 +294,7 @@ def parse_lammps_data(
         symbols=symbols_ordered,
         cell=cell,
         positions=positions_ordered,
-        velocities=velocities_ordered,
+        velocities=velocities,
         masses=masses,
     )
 
@@ -281,6 +304,10 @@ def parse_lammps_dump(
 ) -> Trajectory:
     """
     Parse a LAMMPS dump file as a lazy trajectory.
+
+    Each frame is sorted by atom ID when the dump includes an ``id`` column.
+    Otherwise, file order is preserved and atom identity across frames depends
+    on the order supplied by the simulation.
 
     LAMMPS dump quantities are interpreted using the following units:
         - time: fs
@@ -512,6 +539,7 @@ def _read_frame_lammps_dump(
             dtype=np.float64,
         )
 
+    velocities = None
     if has_velocities:
         velocity_columns = tuple(columns[name] for name in ("vx", "vy", "vz"))
         velocities = np.empty(
@@ -519,6 +547,7 @@ def _read_frame_lammps_dump(
             dtype=np.float64,
         )
 
+    forces = None
     if has_forces:
         force_columns = tuple(columns[name] for name in ("fx", "fy", "fz"))
         forces = np.empty(
@@ -526,6 +555,7 @@ def _read_frame_lammps_dump(
             dtype=np.float64,
         )
 
+    masses = None
     if has_masses:
         masses = np.empty(
             natoms,
@@ -607,12 +637,14 @@ def _read_frame_lammps_dump(
                     f"No chemical symbol was provided for LAMMPS atom type {atom_type}"
                 ) from error
 
+    unwrapped_positions = (
+        unwrapped_positions_raw - origin if has_unwrapped_positions else None
+    )
     if has_positions:
         positions = positions_raw - origin
     elif has_scaled_positions:
         positions = scaled_positions_raw @ cell
-    elif has_unwrapped_positions:
-        unwrapped_positions = unwrapped_positions_raw - origin
+    elif unwrapped_positions is not None:
         scaled_positions = np.linalg.solve(
             cell.T,
             unwrapped_positions.T,
@@ -625,37 +657,36 @@ def _read_frame_lammps_dump(
 
     positions = np.asarray(positions, dtype=np.float64)
 
-    if has_unwrapped_positions:
-        unwrapped_positions = unwrapped_positions_raw - origin
-
     arrays: dict[str, np.ndarray] = {}
 
     if has_ids:
         arrays["id"] = ids
-
     if has_types:
         arrays["type"] = types
 
-    if has_unwrapped_positions:
-        return Atoms(
-            symbols=atom_symbols,
-            cell=cell,
-            positions=positions,
-            unwrapped_positions=unwrapped_positions,
-            velocities=velocities if has_velocities else None,
-            masses=masses if has_masses else None,
-            forces=forces if has_forces else None,
-            arrays=arrays,
-            info={"timestep": str(timestep)},
-        )
+    # Already sorted dumps can reuse the parsed arrays without copying them.
+    if has_ids and np.any(ids[1:] <= ids[:-1]):
+        order = _atom_id_order(ids, f"dump frame at timestep {timestep}")
+        arrays = {name: values[order] for name, values in arrays.items()}
+        atom_symbols = [atom_symbols[index] for index in order]
+        positions = positions[order]
+        if unwrapped_positions is not None:
+            unwrapped_positions = unwrapped_positions[order]
+        if velocities is not None:
+            velocities = velocities[order]
+        if masses is not None:
+            masses = masses[order]
+        if forces is not None:
+            forces = forces[order]
 
     return Atoms(
         symbols=atom_symbols,
         cell=cell,
         positions=positions,
-        velocities=velocities if has_velocities else None,
-        masses=masses if has_masses else None,
-        forces=forces if has_forces else None,
+        unwrapped_positions=unwrapped_positions,
+        velocities=velocities,
+        masses=masses,
+        forces=forces,
         arrays=arrays,
         info={"timestep": str(timestep)},
     )
