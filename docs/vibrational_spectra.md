@@ -1,12 +1,12 @@
 # Vibrational spectra and Filon frequency grids
 
-`isse.spectral.vibrational_density_of_states` accepts a trajectory, a VACF
+`isse.analysis.vibrational_spectra.vibrational_density_of_states` accepts a trajectory, a VACF
 array, or a `(time, vacf)` tuple. Pass the sampling interval explicitly as
 `time_step` in **fs** (a tuple's time axis is ignored). Internally the transform
 uses ps; returned frequencies are in **cm⁻¹**.
 
 ```python
-from isse.spectral import vibrational_density_of_states
+from isse.analysis.vibrational_spectra import vibrational_density_of_states
 
 frequency, vdos = vibrational_density_of_states(
     trajectory,

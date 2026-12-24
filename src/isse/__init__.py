@@ -7,7 +7,7 @@ from importlib import import_module as _import_module
 
 from .analysis.mean_squared_displacement import calculate_msd
 from .analysis.radial_distribution import calculate_rdf
-from .analysis.spectral import (
+from .analysis.vibrational_spectra import (
     calculate_vdos,
     velocity_autocorrelation,
     vibrational_density_of_states,
@@ -35,7 +35,6 @@ from .phonons.project_velocities import project_velocities
 for _module_path in (
     "analysis.mean_squared_displacement",
     "analysis.radial_distribution",
-    "analysis.spectral",
     "core.constants",
     "core.structures",
     "io.convert",

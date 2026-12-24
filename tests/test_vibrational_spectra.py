@@ -6,7 +6,7 @@ import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 
 from isse.constants import THZ_TO_CM, PS_TO_FS
-from isse.spectral import calculate_vdos, vibrational_density_of_states
+from isse.analysis.vibrational_spectra import calculate_vdos, vibrational_density_of_states
 
 
 def legacy_filon(corr, time_step, width=None):
