@@ -108,6 +108,11 @@ Si {1.25 + i * 0.1} 1.25 1.25 0.4 0.5 0.6 4.0 5.0 6.0 {1.25 + i * 0.1} 1.25 1.25
         _cpp.read_frames(filename, offsets, n_threads=n_threads)
 
 
+def test_read_frame_reports_seek_failure(filepath: Path) -> None:
+    with pytest.raises(OSError, match="Unable to seek to frame offset"):
+        _cpp.read_frame(str(filepath), -1)
+
+
 def test_numpy_buffer_lifetime(filepath: Path) -> None:
     # Arrange
     filename = str(filepath)

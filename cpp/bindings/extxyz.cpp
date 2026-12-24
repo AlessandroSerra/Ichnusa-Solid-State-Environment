@@ -1,7 +1,9 @@
 #include "extxyz.hpp"
 #include "parse_extxyz.hpp"
 
-#include <iosfwd>
+#include <cerrno>
+#include <filesystem>
+#include <ios>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/array.h>
@@ -17,6 +19,22 @@ namespace nb = nanobind;
 namespace extxyz = isse::io::extxyz;
 
 namespace {
+
+template <typename Read>
+auto with_extxyz_io_errors(Read read) {
+  try {
+    nb::gil_scoped_release release;
+    return read();
+  } catch (const std::filesystem::filesystem_error &error) {
+    const auto filename = error.path1().string();
+    errno = error.code().value();
+    PyErr_SetFromErrnoWithFilename(PyExc_OSError, filename.c_str());
+    throw nb::python_error();
+  } catch (const std::ios_base::failure &error) {
+    PyErr_SetString(PyExc_OSError, error.what());
+    throw nb::python_error();
+  }
+}
 
 template <typename Container>
 nb::object buffer_to_numpy(Container &values, std::size_t n_columns,
@@ -58,8 +76,13 @@ void isse::bindings::bind_extxyz(nb::module_ &m) {
         return offsets;
       });
 
-  m.def("index_frames", &extxyz::index_frames, nb::arg("filename"),
-        nb::call_guard<nb::gil_scoped_release>());
+  m.def(
+      "index_frames",
+      [](const std::string &filename) {
+        return with_extxyz_io_errors(
+            [&] { return extxyz::index_frames(filename); });
+      },
+      nb::arg("filename"));
 
   // Frame data
   nb::class_<extxyz::FrameData>(m, "FrameData")
@@ -127,17 +150,19 @@ void isse::bindings::bind_extxyz(nb::module_ &m) {
   m.def(
       "read_frame",
       [](const std::string &filename, std::streamoff offset) {
-        return extxyz::read_frame(filename, std::streampos(offset));
+        return with_extxyz_io_errors([&] {
+          return extxyz::read_frame(filename, std::streampos(offset));
+        });
       },
-      nb::arg("filename"), nb::arg("offset"),
-      nb::call_guard<nb::gil_scoped_release>());
+      nb::arg("filename"), nb::arg("offset"));
   m.def(
       "read_frames",
       [](const std::string &filename,
          const std::vector<std::streamoff> &offsets, std::size_t n_threads) {
-        std::vector<std::streampos> positions(offsets.begin(), offsets.end());
-        return extxyz::read_frames(filename, positions, n_threads);
+        return with_extxyz_io_errors([&] {
+          std::vector<std::streampos> positions(offsets.begin(), offsets.end());
+          return extxyz::read_frames(filename, positions, n_threads);
+        });
       },
-      nb::arg("filename"), nb::arg("offsets"), nb::arg("n_threads") = 1,
-      nb::call_guard<nb::gil_scoped_release>());
+      nb::arg("filename"), nb::arg("offsets"), nb::arg("n_threads") = 1);
 }

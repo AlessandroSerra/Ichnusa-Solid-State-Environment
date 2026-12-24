@@ -23,6 +23,12 @@ def read_extxyz(filename: str | Path) -> Trajectory:
         - forces: eV / angstrom
         - masses: atomic mass units
 
+    Indexing validates the header syntax and requires the ``Lattice`` and
+    ``Properties`` keys in every frame. ``Time`` is optional. Blank lines
+    are allowed after the last frame, but not between frames. Field values
+    are checked when the affected frame is read: supported floating-point
+    fields must be finite, and ``NaN`` and infinities raise ``ValueError``.
+
     Parameters
     ----------
     filename : str or pathlib.Path
@@ -32,6 +38,13 @@ def read_extxyz(filename: str | Path) -> Trajectory:
     -------
     Trajectory
         Lazy trajectory supporting individual and batch frame reading.
+
+    Raises
+    ------
+    OSError
+        If opening, seeking, or reading the file fails, either during
+        indexing or when a frame is read later. Missing files raise
+        ``FileNotFoundError`` and denied access raises ``PermissionError``.
     """
 
     filepath = Path(filename)

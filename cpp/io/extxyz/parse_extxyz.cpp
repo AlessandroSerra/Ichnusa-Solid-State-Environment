@@ -1,8 +1,12 @@
+#include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cctype>
 #include <charconv>
+#include <cmath>
 #include <exception>
 #include <fast_float/fast_float.h>
+#include <filesystem>
 #include <fstream>
 #include <iosfwd>
 #include <iostream>
@@ -21,6 +25,18 @@
 namespace isse::io::extxyz {
 
 namespace {
+
+std::ifstream open_extxyz_file(const std::string &filename) {
+  errno = 0;
+  std::ifstream file(filename, std::ios::binary);
+  const int error = errno;
+  if (!file.is_open()) {
+    throw std::filesystem::filesystem_error(
+        "Unable to open ExtXYZ file", filename,
+        std::error_code(error != 0 ? error : EIO, std::generic_category()));
+  }
+  return file;
+}
 
 std::vector<std::string> split(const std::string &str, char delimiter) {
   std::istringstream stream(str);
@@ -81,6 +97,14 @@ int parse_positive_int(std::string_view str) {
   return value;
 }
 
+int parse_atom_count(std::string_view line) {
+  while (!line.empty() &&
+         std::isspace(static_cast<unsigned char>(line.front()))) {
+    line.remove_prefix(1);
+  }
+  return parse_positive_int(line);
+}
+
 double string_to_double(std::string_view str) {
   if (str.empty()) {
     throw std::invalid_argument("Empty floating-point field");
@@ -98,6 +122,9 @@ double string_to_double(std::string_view str) {
 
   if (result.ec != std::errc{} || result.ptr != str.data() + str.size()) {
     throw std::invalid_argument("Invalid floating-point field");
+  }
+  if (!std::isfinite(converted)) {
+    throw std::invalid_argument("Non-finite floating-point field");
   }
 
   return converted;
@@ -316,7 +343,7 @@ FrameData read_frame(std::istream &file, std::streampos offset) {
     throw std::invalid_argument("Unable to read atom count");
   }
 
-  const int n_atoms = parse_positive_int(line);
+  const int n_atoms = parse_atom_count(line);
 
   if (!std::getline(file, line)) {
     if (file.bad() || !file.eof()) {
@@ -480,27 +507,32 @@ FrameData read_frame(std::istream &file, std::streampos offset) {
 } // namespace
 
 TrajectoryIndex index_frames(const std::string &filename) {
-  std::ifstream file(filename, std::ios::binary);
-
-  if (!file.is_open()) {
-    throw std::ios_base::failure("Unable to open file");
-  }
+  auto file = open_extxyz_file(filename);
 
   TrajectoryIndex traj_idx;
   std::string line;
   std::streampos offset = file.tellg();
+  bool saw_blank_line = false;
 
   while (std::getline(file, line)) {
-    const int n_atoms = parse_positive_int(line);
+    if (std::ranges::all_of(line, [](unsigned char ch) {
+          return std::isspace(ch);
+        })) {
+      saw_blank_line = true;
+      continue;
+    }
+    if (saw_blank_line) {
+      throw std::invalid_argument(
+          "Blank lines are only allowed at the end of an ExtXYZ file");
+    }
+
+    const int n_atoms = parse_atom_count(line);
 
     if (std::getline(file, line)) {
-      const std::string &header = line;
+      const auto fields = parse_header(line);
+      traj_idx.has_time = traj_idx.has_time && fields.contains("Time");
 
-      traj_idx.has_time =
-          traj_idx.has_time && (header.find("Time") != std::string::npos);
-
-      if (header.find("Lattice") == std::string::npos ||
-          header.find("Properties") == std::string::npos) {
+      if (!fields.contains("Lattice") || !fields.contains("Properties")) {
         throw std::invalid_argument(
             "Cannot parse ExtXYZ file without Properties or Lattice field");
       }
@@ -538,11 +570,7 @@ TrajectoryIndex index_frames(const std::string &filename) {
 }
 
 FrameData read_frame(const std::string &filename, std::streampos offset) {
-  std::ifstream file(filename, std::ios::binary);
-
-  if (!file.is_open()) {
-    throw std::ios_base::failure("Unable to open file");
-  }
+  auto file = open_extxyz_file(filename);
   return read_frame(file, offset);
 }
 
@@ -571,11 +599,7 @@ std::vector<FrameData> read_frames(const std::string &filename,
   std::vector<FrameData> frames(n_frames);
 
   if (n_threads == 1) {
-    std::ifstream file(filename, std::ios::binary);
-
-    if (!file.is_open()) {
-      throw std::ios_base::failure("Unable to open file");
-    }
+    auto file = open_extxyz_file(filename);
 
     for (std::size_t i = 0; i < n_frames; ++i) {
       frames[i] = read_frame(file, offsets[i]);
@@ -600,11 +624,7 @@ std::vector<FrameData> read_frames(const std::string &filename,
 
     auto job = [i, begin, end, &frames, &offsets, &filename, &errors]() {
       try {
-        std::ifstream file(filename, std::ios::binary);
-
-        if (!file.is_open()) {
-          throw std::ios_base::failure("Unable to open file");
-        }
+        auto file = open_extxyz_file(filename);
 
         for (std::size_t j = begin; j < end; ++j) {
           frames[j] = read_frame(file, offsets[j]);
