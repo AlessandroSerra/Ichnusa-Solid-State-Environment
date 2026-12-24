@@ -156,6 +156,33 @@ class ProjectionValidationTests(unittest.TestCase):
                         result["mean_mode_temperature"], expected.mean()
                     )
 
+    def test_single_atom_keeps_modal_temperatures_without_system_diagnostic(self):
+        reference = Atoms(
+            symbols=["H"], cell=np.eye(3), positions=np.zeros((1, 3)), masses=np.ones(1),
+        )
+        modes = PhononModes(
+            reference,
+            np.zeros((1, 3)),
+            np.zeros((1, 3)),
+            np.eye(3, dtype=complex).reshape(1, 3, 1, 3),
+        )
+        for velocities in (np.zeros((1, 3)), np.array([[1., 2., 3.]])):
+            with self.subTest(velocities=velocities):
+                frame = deepcopy(reference)
+                frame.velocities = velocities
+                with (
+                    np.errstate(divide="raise", invalid="raise"),
+                    self.assertLogs("isse.phonon_temperatures", level="INFO") as logs,
+                ):
+                    result = calculate_temperature([frame], reference, modes)
+
+                expected = velocities**2 * (AMU_A2_FS2_TO_EV / KB_EV_K)
+                np.testing.assert_allclose(result["mode_temperatures"], expected)
+                self.assertTrue(np.isnan(result["mean_mode_temperature"]))
+                self.assertTrue(
+                    any("zero thermal degrees of freedom" in line for line in logs.output)
+                )
+
     def test_complete_gamma_mode_list_preserves_legacy_average(self):
         result = calculate_temperature(self.frames, self.reference, self.modes)
         self.assertAlmostEqual(

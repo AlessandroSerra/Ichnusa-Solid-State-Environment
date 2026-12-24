@@ -200,6 +200,14 @@ with a warning if Gamma is present. This avoids silently removing optical
 modes. That partial-set mean is a kinetic-equivalent average of the selected
 modes, not an acoustic-filtered or reconstructed system temperature.
 
+The logged temperature diagnostic uses $3N-3$ degrees of freedom for $N$
+atoms. It represents an internal kinetic temperature only if the summed
+modal energy has no center-of-mass contribution. With a single atom there
+are no internal degrees of freedom, so the diagnostic is undefined. The
+modal kinetic-equivalent temperatures are still returned; for a complete
+single-atom Gamma basis, `mean_mode_temperature` is NaN because the thermal
+mode selection is empty.
+
 The eigenvector's arbitrary global phase changes individual complex modal
 velocities. Fix the eigenbasis across frames/runs when analyzing coherence.
 Within a degenerate subspace even the individual eigenvectors are arbitrary

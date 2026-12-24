@@ -66,8 +66,10 @@ def calculate_temperature(
           ``(nframes, nselected, nmodes)``. Present only if
           ``selected_iqs`` is not ``None``.
 
-        ``reconstructed_temperature`` is computed internally and logged, but
-        is not currently included in the returned dictionary.
+        ``reconstructed_temperature`` is an internal diagnostic, not a
+        returned value. It is undefined and not computed for a single atom
+        because there are no thermal degrees of freedom after excluding
+        translations. Modal temperatures are still returned.
     """
     qpoints, qdot2, atomic_norms, parseval_errors = project_velocities(
         trajectory,
@@ -101,15 +103,17 @@ def calculate_temperature(
     )
 
     ndof = 3 * natoms - 3
-    reconstructed_temperature = float(
-        mean_qdot2.sum() * AMU_A2_FS2_TO_EV / (ndof * KB_EV_K)
+    reconstructed_temperature = (
+        float(mean_qdot2.sum() * AMU_A2_FS2_TO_EV / (ndof * KB_EV_K))
+        if ndof > 0
+        else None
     )
 
     temperature_rtol = 1e-6
 
     relative_temperature_difference = (
         abs(mean_mode_temperature - reconstructed_temperature) / mean_mode_temperature
-        if mean_mode_temperature > 0
+        if reconstructed_temperature is not None and mean_mode_temperature > 0
         else float("nan")
     )
 
@@ -148,8 +152,13 @@ def calculate_temperature(
     )
     nonzero_errors = parseval_errors[atomic_norms != 0.0]
     max_error = float(nonzero_errors.max()) if nonzero_errors.size else float("nan")
+    reconstructed_summary = (
+        f"{reconstructed_temperature:.2f} K"
+        if reconstructed_temperature is not None
+        else "undefined (zero thermal degrees of freedom)"
+    )
     logger.info(
-        f"{label}: {reconstructed_temperature:.2f} K (mean thermal mode: "
+        f"{label}: {reconstructed_summary} (mean thermal mode: "
         f"{mean_mode_temperature:.2f} K, max Parseval error: {max_error:.3e})"
     )
     return results
