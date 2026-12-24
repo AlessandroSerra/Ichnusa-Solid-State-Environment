@@ -1,5 +1,6 @@
 """Geometric operations for three-dimensional periodic systems."""
 
+from collections.abc import Sequence
 from typing import cast
 
 import numpy as np
@@ -381,12 +382,15 @@ def minimum_image_distances(
 def wrap_positions(
     positions: NDArray[np.float64],
     cell: NDArray[np.float64],
+    *,
+    pbc: Sequence[bool] | NDArray[np.bool_] | None = None,
 ) -> NDArray[np.float64]:
     """
-    Wrap Cartesian positions into the fundamental periodic cell.
+    Wrap Cartesian positions along periodic lattice directions.
 
     Positions are converted to fractional coordinates, wrapped into
-    the interval [0, 1), and converted back to Cartesian coordinates.
+    [0, 1) along periodic directions, and converted back to Cartesian
+    coordinates. Nonperiodic components are not wrapped.
 
     Parameters
     ----------
@@ -397,6 +401,9 @@ def wrap_positions(
         Simulation cell with shape ``(3, 3)`` or time-dependent
         cells with shape ``(n_frames, 3, 3)``.
         Lattice vectors are stored as rows.
+    pbc : sequence of bool or None, optional
+        Three periodicity flags, one per lattice vector, shared by all
+        frames. If ``None``, every direction is periodic.
 
     Returns
     -------
@@ -407,15 +414,14 @@ def wrap_positions(
     Raises
     ------
     ValueError
-        If ``positions`` or ``cell`` have incompatible shapes
-        or contain non-finite values.
+        If ``positions`` or ``cell`` have incompatible shapes or contain
+        non-finite values, or if ``pbc`` is not a sequence of three booleans.
     numpy.linalg.LinAlgError
         If any simulation cell is singular.
 
     Notes
     -----
-    The algorithm is valid for general triclinic cells and assumes
-    periodic boundary conditions along all three lattice directions.
+    The algorithm is valid for general triclinic cells.
 
     For time-dependent cells, positions are wrapped into the
     instantaneous simulation cell of each frame.
@@ -423,10 +429,17 @@ def wrap_positions(
     cell = np.asarray(cell, dtype=np.float64)
 
     fractional = get_scaled_positions(positions, cell)
-    fractional %= 1.0
+    periodic = None if pbc is None else np.asarray(pbc)
+    if periodic is not None and (periodic.shape != (3,) or periodic.dtype != np.bool_):
+        raise ValueError("pbc must contain three booleans.")
+
+    wrapped = fractional if periodic is None else fractional[..., periodic]
+    wrapped %= 1.0
 
     # Restore the half-open interval in floating-point arithmetic.
-    fractional[fractional >= 1.0] = 0.0
+    wrapped[wrapped >= 1.0] = 0.0
+    if periodic is not None:
+        fractional[..., periodic] = wrapped
 
     return fractional @ cell
 

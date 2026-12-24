@@ -17,6 +17,7 @@ from .dispatcher import (
     write as write,
     write_file as write_file,
 )
+from .write_vasp import _poscar_species_groups
 
 
 # -----------------------------------------------------------------------------
@@ -63,7 +64,8 @@ def convert(
         Chemical symbols in LAMMPS atom-type order when required by I/O modules.
     replicate : tuple of int or None, optional
         Optional ``(nx, ny, nz)`` supercell replication applied to every
-        written frame.
+        written frame. Replication preserves the input periodicity and wraps
+        positions only along periodic lattice directions before writing.
     fractional : bool, optional
         Write fractional/scaled coordinates when supported. For POSCAR this
         writes Direct coordinates; for LAMMPS dump this writes ``xs ys zs``.
@@ -121,6 +123,14 @@ def run_equivalence_tests(
     """
     Run lightweight dependency-free checks on a converted file.
 
+    Positions must match in the order expected after reading the converted
+    file: POSCAR groups atoms by species, and LAMMPS dumps are read in atom-ID
+    order. Other formats are checked in the original row order. Fractional
+    position differences must be at most ``1e-7`` in absolute value along each
+    lattice direction. Differences are taken modulo integer shifts along
+    periodic directions of the reference; if its ``pbc`` is ``None``, all
+    directions are considered periodic.
+
     Parameters
     ----------
     original : Atoms or Trajectory
@@ -170,20 +180,21 @@ def run_equivalence_tests(
 
     for iframe, (ref, conv) in enumerate(zip(original_frames, converted_frames)):
         prefix = f"frame {iframe}: " if len(original_frames) > 1 else ""
-        frame_ok = _check_atoms_equivalent(ref, conv, prefix=prefix)
+        frame_ok = _check_atoms_equivalent(ref, conv, output_type=output_type, prefix=prefix)
         ok = ok and frame_ok
 
     return ok
 
 
-def _check_atoms_equivalent(ref: Atoms, conv: Atoms, *, prefix: str = "") -> bool:
-    ok = True
-
-    if len(ref) == len(conv):
-        print(f"    [PASS] {prefix}atom count: {len(ref)}")
-    else:
+def _check_atoms_equivalent(
+    ref: Atoms, conv: Atoms, *, output_type: str, prefix: str = ""
+) -> bool:
+    if len(ref) != len(conv):
         print(f"    [FAIL] {prefix}atom count: {len(ref)} != {len(conv)}")
-        ok = False
+        return False
+
+    print(f"    [PASS] {prefix}atom count: {len(ref)}")
+    ok = True
 
     if Counter(ref.symbols) == Counter(conv.symbols):
         print(f"    [PASS] {prefix}composition")
@@ -197,10 +208,24 @@ def _check_atoms_equivalent(ref: Atoms, conv: Atoms, *, prefix: str = "") -> boo
         print(f"    [FAIL] {prefix}cell")
         ok = False
 
-    if np.allclose(_scaled_positions(ref) % 1.0, _scaled_positions(conv) % 1.0, atol=1e-7):
+    reference_positions = _scaled_positions(ref)
+    if output_type in ("poscar", "vasp"):
+        groups = _poscar_species_groups(ref.symbols)
+        order = [index for indices in groups.values() for index in indices]
+        reference_positions = reference_positions[order]
+    elif output_type in ("lammps-dump", "lammpstrj") and "id" in ref.arrays:
+        # The dump writer preserves supplied IDs; the reader sorts by them.
+        ids = np.asarray(ref.arrays["id"], dtype=np.int64)
+        reference_positions = reference_positions[np.argsort(ids, kind="stable")]
+
+    delta = _scaled_positions(conv) - reference_positions
+    periodic = np.ones(3, dtype=bool) if ref.pbc is None else np.asarray(ref.pbc, dtype=bool)
+    delta[:, periodic] -= np.rint(delta[:, periodic])
+    if np.allclose(delta, 0.0, atol=1e-7, rtol=0.0):
         print(f"    [PASS] {prefix}fractional positions")
     else:
-        print(f"    [WARN] {prefix}fractional positions differ or atom order changed")
+        print(f"    [FAIL] {prefix}fractional positions differ")
+        ok = False
 
     return ok
 
@@ -298,10 +323,12 @@ def _replicate_atoms(atoms: Atoms, replicate: tuple[int, int, int]) -> Atoms:
     }
     new_arrays["id"] = np.arange(1, natoms * nrep + 1, dtype=np.int64)
 
+    pbc = None if atoms.pbc is None else list(atoms.pbc)
     return Atoms(
         symbols=atoms.symbols * nrep,
         cell=new_cell,
-        positions=wrap_positions(new_positions, new_cell),
+        positions=wrap_positions(new_positions, new_cell, pbc=pbc),
+        pbc=pbc,
         unwrapped_positions=new_unwrapped_positions,
         velocities=_tile_optional_atoms_array(atoms.velocities, nrep),
         masses=_tile_optional_atoms_array(atoms.masses, nrep),

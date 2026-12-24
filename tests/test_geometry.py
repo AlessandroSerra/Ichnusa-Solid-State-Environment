@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from isse._cpp import mic_displacements
-from isse.helpers import minimum_image_distances, unwrap_trajectory
+from isse.helpers import minimum_image_distances, unwrap_trajectory, wrap_positions
 from isse.helpers.geometry import (
     _is_orthorhombic,
     minimum_image_displacements,
@@ -209,6 +209,22 @@ def test_minimum_image_distances_preserves_batch_shape_in_skewed_cell():
     distance = minimum_image_distances(displacement, cell)
     assert np.isscalar(distance)
     assert distance == pytest.approx(expected)
+
+
+def test_wrap_positions_respects_periodic_lattice_directions():
+    cell = np.array([[4., 0., 0.], [1., 6., 0.], [0.5, 0.75, 8.]])
+    fractional = np.array([[-0.25, 1.25, 1.50]])
+    positions = fractional @ cell
+
+    for pbc, expected in (
+        (None, [[0.75, 0.25, 0.5]]),
+        ([True, False, True], [[0.75, 1.25, 0.5]]),
+        ([False, False, False], fractional),
+    ):
+        np.testing.assert_allclose(
+            wrap_positions(positions, cell, pbc=pbc), np.asarray(expected) @ cell,
+            rtol=0., atol=1e-14,
+        )
 
 
 @pytest.mark.parametrize("changing_cell", [False, True])

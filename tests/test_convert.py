@@ -1,0 +1,111 @@
+import numpy as np
+import pytest
+
+from isse.core.structures import Atoms
+from isse.io import read, write
+from isse.io.convert import _replicate_atoms, convert, run_equivalence_tests
+
+
+@pytest.fixture
+def original():
+    return Atoms(
+        symbols=["Si", "O", "Si"],
+        cell=10.0 * np.eye(3),
+        positions=np.array([[1.0, 2.0, 3.0], [2.0, 4.0, 5.0], [4.0, 5.0, 6.0]]),
+        arrays={"id": np.array([9, 3, 7], dtype=np.int64)},
+    )
+
+
+def test_equivalence_rejects_changed_positions(tmp_path, original):
+    path = tmp_path / "shifted.xyz"
+    shifted = Atoms(
+        symbols=original.symbols, cell=original.cell, positions=original.positions + 2.0,
+    )
+    write(path, shifted, format="extxyz")
+
+    assert run_equivalence_tests(original, path, "extxyz") is False
+
+
+@pytest.mark.parametrize(
+    ("pbc", "reference_y", "converted_y", "expected"),
+    [
+        pytest.param([True, True, True], 1e-12, 1 - 1e-12, True, id="across-boundary"),
+        pytest.param([True, True, True], 0.25, 1.25, True, id="whole-periodic-shift"),
+        pytest.param([True, False, True], 0.25, 1.25, False, id="nonperiodic-shift"),
+        pytest.param(None, 0.25, 1.25, True, id="unspecified-pbc"),
+        pytest.param([True, True, True], 0.8, 0.80000005, True, id="within-absolute-tolerance"),
+        pytest.param([True, True, True], 0.8, 0.800005, False, id="above-absolute-tolerance"),
+    ],
+)
+def test_equivalence_compares_fractional_differences_in_a_triclinic_cell(
+    tmp_path, pbc, reference_y, converted_y, expected
+):
+    cell = np.array([[10., 0., 0.], [2., 8., 0.], [1., 1., 7.]])
+    reference = Atoms(
+        symbols=["Si"], cell=cell, positions=np.array([[0.2, reference_y, 0.3]]) @ cell,
+        pbc=pbc,
+    )
+    converted = Atoms(
+        symbols=["Si"], cell=cell, positions=np.array([[0.2, converted_y, 0.3]]) @ cell,
+        pbc=pbc,
+    )
+    path = tmp_path / "triclinic.xyz"
+    write(path, converted, format="extxyz")
+
+    assert run_equivalence_tests(reference, path, "extxyz") is expected
+
+
+def test_equivalence_accepts_poscar_species_grouping(tmp_path, original):
+    path = tmp_path / "POSCAR"
+    write(path, original, format="poscar")
+
+    assert run_equivalence_tests(original, path, "poscar") is True
+
+
+def test_equivalence_accepts_dump_ordered_by_atom_id(tmp_path, original):
+    path = tmp_path / "atoms.dump"
+    write(path, original, format="lammps-dump", units="metal")
+
+    assert run_equivalence_tests(original, path, "lammps-dump", output_units="metal") is True
+
+
+def test_equivalence_rejects_different_atom_counts(tmp_path, original):
+    path = tmp_path / "shortened.xyz"
+    shortened = Atoms(
+        symbols=original.symbols[:2], cell=original.cell, positions=original.positions[:2],
+    )
+    write(path, shortened, format="extxyz")
+
+    assert run_equivalence_tests(original, path, "extxyz") is False
+
+
+@pytest.fixture
+def slab_xyz(tmp_path):
+    path = tmp_path / "slab.xyz"
+    path.write_text(
+        '1\nLattice="4 0 0 1 6 0 0.5 0.75 8" Properties=species:S:1:pos:R:3 '
+        'pbc="T F T" Time=0\nSi 0.375 7.6875 2\n',
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_replication_preserves_periodic_boundary_flags(slab_xyz):
+    original = read(slab_xyz, format="extxyz")[0]
+
+    replicated = _replicate_atoms(original, (2, 1, 1))
+
+    assert replicated.pbc == [True, False, True]
+    assert replicated.pbc is not original.pbc
+
+
+def test_conversion_replication_does_not_wrap_nonperiodic_direction(slab_xyz, tmp_path):
+    path = tmp_path / "replicated.xyz"
+
+    convert(slab_xyz, path, "extxyz", "extxyz", replicate=(2, 1, 1))
+
+    replicated = read(path, format="extxyz")[0]
+    np.testing.assert_allclose(
+        replicated.positions, [[8.375, 7.6875, 2.], [4.375, 7.6875, 2.]],
+        rtol=0., atol=1e-14,
+    )
