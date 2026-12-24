@@ -99,7 +99,7 @@ LAMMPS files must be read or written with an explicit unit style: `"metal"` or `
 | Forces | kcal/mol/Å | multiplied by `0.0433641` on read; divided by it on write |
 | Masses | amu | unchanged |
 
-For LAMMPS data files, the parser first tries to infer the unit style from the first line, for example an ISSE-written header such as `ISSE LAMMPS data file (units metal)`. If it cannot infer the style, pass `units` explicitly.
+For LAMMPS data files, pass `units="metal"` or `units="real"` to override any hint in the file title. Only when `units` is omitted does the parser look for a hint in the first line, for example `ISSE LAMMPS data file (units metal)`. A LAMMPS data file title is a free-form comment, so pass `units` explicitly when the title does not reliably identify the unit style.
 
 LAMMPS data files do not store element symbols directly. Pass `symbols=[...]` in atom-type order when symbols cannot be inferred from masses or when precise labels are required:
 
@@ -128,6 +128,11 @@ print(atoms.positions)
 ```
 
 ### Read a lazy LAMMPS trajectory
+
+When the dump contains `type`, an explicit `symbols` mapping determines the
+chemical symbols even if a `mass` column is also present. The masses are kept
+as written in the dump. Without a `type` column, symbols are inferred from
+masses instead.
 
 ```python
 from isse.io.read_lammps import parse_lammps

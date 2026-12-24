@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from isse.core.structures import Atoms
-from isse.io import parse_lammps_data, parse_lammps_dump, write_lammps_data
+from isse.io import parse_lammps_data, parse_lammps_dump, read, write_lammps_data
 
 
 _DATA = """LAMMPS data file
@@ -72,6 +72,56 @@ def test_data_writer_separates_velocity_section(tmp_path):
     np.testing.assert_array_equal(parse_lammps_data(path).velocities, atoms.velocities)
 
 
+@pytest.mark.parametrize(
+    ("title", "units", "expected_vx"),
+    [
+        ("Transition metal oxide", "real", 1.0),
+        ("Silicon realization", "metal", 0.001),
+        ("ISSE LAMMPS data file (units real)", None, 1.0),
+        ("ISSE LAMMPS data file (units metal)", None, 0.001),
+    ],
+)
+def test_data_prefers_explicit_units_and_falls_back_to_title(
+    tmp_path, title, units, expected_vx
+):
+    path = tmp_path / "atoms.data"
+    data = _DATA.replace("LAMMPS data file", title, 1)
+    path.write_text(data + "\nVelocities\n\n3 1 0 0\n9 2 0 0\n")
+
+    atoms = read(path, format="lammps-data", units=units)
+
+    np.testing.assert_array_equal(atoms.velocities[:, 0], [expected_vx, 2 * expected_vx])
+
+
+def test_data_rejects_unsupported_explicit_units_despite_title(tmp_path):
+    path = tmp_path / "atoms.data"
+    path.write_text(_DATA.replace("LAMMPS data file", "LAMMPS data file (units metal)", 1))
+
+    with pytest.raises(ValueError, match="Unsupported LAMMPS units"):
+        parse_lammps_data(path, units="lj")
+
+
+def test_data_requires_units_when_title_has_no_unit_hint(tmp_path):
+    path = tmp_path / "atoms.data"
+    path.write_text(_DATA + "\nVelocities\n\n3 1 0 0\n9 2 0 0\n")
+
+    with pytest.raises(ValueError, match="No valid units reference"):
+        parse_lammps_data(path)
+
+
+@pytest.mark.parametrize("atom_type", [0, -1, 3])
+@pytest.mark.parametrize("with_masses", [False, True])
+def test_data_rejects_atom_types_outside_declared_range(tmp_path, atom_type, with_masses):
+    path = tmp_path / "atoms.data"
+    data = _DATA.replace("3 1 1 2 3", f"3 {atom_type} 1 2 3")
+    if not with_masses:
+        data = data.replace("Masses\n\n1 28.085\n2 15.999\n\n", "")
+    path.write_text(data)
+
+    with pytest.raises(ValueError, match=rf"Invalid LAMMPS atom type {atom_type}\b"):
+        parse_lammps_data(path, units="metal", symbols=["Si", "O"])
+
+
 def _dump_frame(step, columns, rows):
     return f"""ITEM: TIMESTEP
 {step}
@@ -114,6 +164,68 @@ def test_dump_without_ids_preserves_file_order(tmp_path):
     frame = parse_lammps_dump(path, units="real", symbols=["Si", "O"])[0]
     assert frame.symbols == ["O", "Si"]
     np.testing.assert_array_equal(frame.positions[:, 0], [4, 1])
+
+
+@pytest.mark.parametrize("first_mass", [32.065, 15.999])
+def test_dump_prefers_explicit_symbols_without_replacing_masses(tmp_path, first_mass):
+    path = tmp_path / "atoms.dump"
+    path.write_text(_dump_frame(
+        0, "id type mass x y z", f"9 2 15.999 4 0 0\n3 1 {first_mass} 1 0 0",
+    ))
+
+    atoms = read(path, format="lammps-dump", units="real", symbols=["S", "O"])[0]
+
+    assert atoms.symbols == ["S", "O"]
+    np.testing.assert_array_equal(atoms.arrays["type"], [1, 2])
+    np.testing.assert_array_equal(atoms.masses, [first_mass, 15.999])
+
+
+def test_dump_rejects_incomplete_explicit_symbols_even_with_masses(tmp_path):
+    path = tmp_path / "atoms.dump"
+    path.write_text(_dump_frame(
+        0, "id type mass x y z", "3 1 32.06 1 0 0\n9 2 15.999 4 0 0",
+    ))
+    trajectory = parse_lammps_dump(path, units="real", symbols=["S"])
+
+    with pytest.raises(ValueError, match="No chemical symbol.*atom type 2"):
+        trajectory[0]
+
+
+def test_dump_without_types_still_infers_symbols_from_masses(tmp_path):
+    path = tmp_path / "atoms.dump"
+    path.write_text(_dump_frame(0, "id mass x y z", "3 32.06 1 0 0\n9 15.999 4 0 0"))
+
+    atoms = parse_lammps_dump(path, units="real", symbols=["O", "S"])[0]
+
+    assert atoms.symbols == ["S", "O"]
+    np.testing.assert_array_equal(atoms.masses, [32.06, 15.999])
+
+
+@pytest.mark.parametrize("atom_type", [0, -1])
+@pytest.mark.parametrize("with_masses", [False, True])
+def test_dump_rejects_nonpositive_atom_types(tmp_path, atom_type, with_masses):
+    path = tmp_path / "atoms.dump"
+    if with_masses:
+        path.write_text(_dump_frame(
+            0, "id type mass x y z", f"3 {atom_type} 28.085 1 0 0\n9 2 15.999 4 0 0",
+        ))
+        symbols = None
+    else:
+        path.write_text(_dump_frame(0, "id type x y z", f"3 {atom_type} 1 0 0\n9 2 4 0 0"))
+        symbols = ["Si", "O"]
+    trajectory = parse_lammps_dump(path, units="metal", symbols=symbols)
+
+    with pytest.raises(ValueError, match=rf"Invalid LAMMPS atom type {atom_type}\b"):
+        trajectory[0]
+
+
+def test_dump_rejects_type_missing_from_symbol_map(tmp_path):
+    path = tmp_path / "atoms.dump"
+    path.write_text(_dump_frame(0, "id type x y z", "3 3 1 0 0\n9 2 4 0 0"))
+    trajectory = parse_lammps_dump(path, units="metal", symbols=["Si", "O"])
+
+    with pytest.raises(ValueError, match="No chemical symbol.*atom type 3"):
+        trajectory[0]
 
 
 def test_dump_rejects_duplicate_ids_when_reading_frame(tmp_path):

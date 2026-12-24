@@ -44,13 +44,12 @@ def parse_lammps(
         trajectories and ``"data"`` for LAMMPS data files.
     symbols : Sequence[str] or None, optional
         Chemical symbols in LAMMPS atom-type order. For example,
-        ``["Si", "O"]`` maps type 1 to Si and type 2 to O. This is required
-        when chemical symbols cannot be inferred from masses.
+        ``["Si", "O"]`` maps type 1 to Si and type 2 to O. For dumps with
+        a ``type`` column, this mapping takes precedence over mass inference.
     units : {"metal", "real"} or None, optional
         LAMMPS unit style. Required for ``format="dump"``. For
-        ``format="data"``, the parser first attempts to infer the unit style
-        from the first line of the data file. If inference fails, ``units`` is
-        used as fallback.
+        ``format="data"``, explicit units take precedence over the first line
+        of the file, which is used as a hint only if ``units`` is ``None``.
 
     Returns
     -------
@@ -61,8 +60,8 @@ def parse_lammps(
     Raises
     ------
     ValueError
-        If ``format`` is not ``"dump"`` or ``"data"``, or if ``units`` is
-        missing when parsing a dump file.
+        If ``format`` is not ``"dump"`` or ``"data"``, if ``units`` is
+        unsupported, or if the unit style cannot be resolved.
     """
 
     if format == "data":
@@ -100,8 +99,9 @@ def parse_lammps_data(
     Parse a LAMMPS data file as a single atomistic configuration.
 
     The parser currently supports ``atom_style atomic`` data files, with
-    optional ``Masses`` and ``Velocities`` sections. Atoms are sorted by
-    their LAMMPS atom IDs before constructing the returned ``Atoms`` object.
+    optional ``Masses`` and ``Velocities`` sections. Numeric atom types must
+    be between 1 and the number of types declared in the file. Atoms are sorted
+    by their LAMMPS atom IDs before constructing the returned ``Atoms`` object.
 
     Parsed quantities are converted to the internal units used by the
     package:
@@ -125,9 +125,9 @@ def parse_lammps_data(
         and ``symbols`` is not provided, atoms are labeled as ``"type_1"``,
         ``"type_2"``, etc.
     units : {"metal", "real"} or None, optional
-        LAMMPS unit style. If ``None``, the parser attempts to infer the unit
-        style from the first line of the data file. If the unit style cannot
-        be inferred, it must be provided explicitly.
+        LAMMPS unit style. Explicit units take precedence over the file title.
+        If ``None``, the parser looks for a unit hint in the first line. If
+        no hint is found, the unit style must be provided explicitly.
 
     Returns
     -------
@@ -207,6 +207,11 @@ def parse_lammps_data(
 
             atom_id = int(fields[0])
             atom_type = int(fields[1])
+            if not 1 <= atom_type <= n_atom_types:
+                raise ValueError(
+                    f"Invalid LAMMPS atom type {atom_type} in Atoms section; "
+                    f"expected 1 to {n_atom_types}."
+                )
             atom_ids.append(atom_id)
             atom_types.append(atom_type)
 
@@ -240,19 +245,21 @@ def parse_lammps_data(
                 raise ValueError("Atom IDs in Velocities must match the Atoms section")
             velocities = velocities[velocity_order]
 
-    if "metal" in header.lower():
-        time_factor = PS_TO_FS
-    elif "real" in header.lower():
-        time_factor = 1.0
-    elif units == "metal":
-        time_factor = PS_TO_FS
-    elif units == "real":
-        time_factor = 1.0
-    else:
-        raise ValueError(
-            "No valid units reference found in data file. "
-            "Please specify units='real' or units='metal'."
-        )
+    if units is None:
+        title = header.lower()
+        if "metal" in title:
+            units = "metal"
+        elif "real" in title:
+            units = "real"
+        else:
+            raise ValueError(
+                "No valid units reference found in data file. "
+                "Please specify units='real' or units='metal'."
+            )
+    elif units not in ("real", "metal"):
+        raise ValueError(f"Unsupported LAMMPS units {units!r}; expected 'real' or 'metal'.")
+
+    time_factor = PS_TO_FS if units == "metal" else 1.0
 
     cell, origin = _parse_lammps_data_box(box_lines)
 
@@ -307,7 +314,8 @@ def parse_lammps_dump(
 
     Each frame is sorted by atom ID when the dump includes an ``id`` column.
     Otherwise, file order is preserved and atom identity across frames depends
-    on the order supplied by the simulation.
+    on the order supplied by the simulation. If a ``type`` column is present,
+    it must contain positive integers.
 
     LAMMPS dump quantities are interpreted using the following units:
         - time: fs
@@ -327,8 +335,11 @@ def parse_lammps_dump(
         are converted from kcal / mol / angstrom to eV / angstrom.
     symbols : Sequence[str] or None, optional
         Chemical symbols in LAMMPS atom-type order. For example,
-        ``["Si", "O"]`` maps type 1 to Si and type 2 to O. Required when
-        the dump contains atom types but does not contain atomic masses.
+        ``["Si", "O"]`` maps type 1 to Si and type 2 to O. If the dump
+        has a ``type`` column, this mapping takes precedence over inferring
+        symbols from masses. The masses read from the dump are preserved.
+        The mapping is required if the dump contains types but no masses.
+        Without a ``type`` column, symbols are inferred from masses.
 
     Returns
     -------
@@ -432,10 +443,12 @@ def _read_frame_lammps_dump(
     offset : int
         Byte offset marking the beginning of the frame.
     type_symbols : Sequence[str] or None, optional
-        Chemical symbols in LAMMPS atom-type order. Required if the dump
-        contains atom types but no masses.
+        Chemical symbols in LAMMPS atom-type order. If supplied and a
+        ``type`` column is present, this mapping takes precedence over
+        inferring symbols from masses.
     units : {"metal", "real"}
-        LAMMPS unit style.
+        LAMMPS unit style, validated by ``parse_lammps_dump`` before this
+        callback is created.
 
     Returns
     -------
@@ -446,8 +459,7 @@ def _read_frame_lammps_dump(
     ------
     ValueError
         If the frame header is invalid or incomplete, if no supported
-        position fields are present, if the unit style is invalid, or if
-        chemical symbols cannot be inferred.
+        position fields are present, or if chemical symbols cannot be inferred.
     """
 
     if units == "real":
@@ -615,27 +627,25 @@ def _read_frame_lammps_dump(
 
         if has_types:
             atom_type = int(values[columns["type"]])
+            if atom_type < 1:
+                raise ValueError(
+                    f"Invalid LAMMPS atom type {atom_type} at timestep {timestep}; "
+                    "expected a positive integer."
+                )
             types[atom_index] = atom_type
 
-        if has_masses:
-            mass = float(values[columns["mass"]])
-            masses[atom_index] = mass
+        if masses is not None:
+            masses[atom_index] = float(values[columns["mass"]])
 
-            symbol = symbol_from_mass(mass)
-
-            if symbol is None:
-                raise ValueError(f"Could not infer chemical symbol from mass {mass}")
-
-            atom_symbols.append(symbol)
-        else:
-            assert type_symbols is not None
-
-            try:
-                atom_symbols.append(type_symbols[atom_type - 1])
-            except IndexError as error:
+        if has_types and type_symbols is not None:
+            if atom_type > len(type_symbols):
                 raise ValueError(
                     f"No chemical symbol was provided for LAMMPS atom type {atom_type}"
-                ) from error
+                )
+            atom_symbols.append(type_symbols[atom_type - 1])
+        else:
+            assert masses is not None
+            atom_symbols.append(symbol_from_mass(masses[atom_index]))
 
     unwrapped_positions = (
         unwrapped_positions_raw - origin if has_unwrapped_positions else None
