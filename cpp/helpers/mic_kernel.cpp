@@ -46,7 +46,7 @@ minimum_image_displacement(std::span<const double, 3> delta_cart,
   }};
 
   for (auto &component : delta_red) {
-    component = std::floor(component);
+    component = std::rint(component);
   }
 
   auto wrapped = multiply_row_vector(delta_red, reduced_cell);
