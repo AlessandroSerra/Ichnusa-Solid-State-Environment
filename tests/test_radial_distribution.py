@@ -30,6 +30,24 @@ def reference_counts(positions, cell, cutoff, nbins):
     return total
 
 
+def test_rdf_logs_cutoff_and_worker_adjustments(caplog, capsys):
+    atoms = Atoms(
+        symbols=["Si", "Si"],
+        cell=np.eye(3) * 10,
+        positions=np.array([[0., 0., 0.], [2.75, 0., 0.]]),
+    )
+    result = calculate_rdf(atoms, r_max=6., n_bins=2, n_threads=4)
+
+    records = [r for r in caplog.records if r.name == "isse.analysis.radial_distribution"]
+    assert len(records) == 2
+    assert all(r.levelname == "WARNING" for r in records)
+    assert "exceeds the cell limit" in records[0].getMessage()
+    assert "requested 4 threads" in records[1].getMessage()
+    assert "using 1" in records[1].getMessage()
+    assert capsys.readouterr() == ("", "")
+    assert_array_equal(result["r"], [1.25, 3.75])
+
+
 class RDFTests(unittest.TestCase):
     def test_hexagonal_cell_counts_nearest_periodic_image(self):
         sqrt_three = np.sqrt(3.0)

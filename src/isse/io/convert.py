@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Sequence
+from logging import getLogger
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +19,8 @@ from .dispatcher import (
     write_file as write_file,
 )
 from .write_vasp import _poscar_species_groups
+
+logger = getLogger(__name__)
 
 
 # -----------------------------------------------------------------------------
@@ -123,6 +126,8 @@ def run_equivalence_tests(
     """
     Run lightweight dependency-free checks on a converted file.
 
+    Passed checks are logged at INFO and failed checks at WARNING.
+
     Positions must match in the order expected after reading the converted
     file: POSCAR groups atoms by species, and LAMMPS dumps are read in atom-ID
     order. Other formats are checked in the original row order. Fractional
@@ -173,10 +178,10 @@ def run_equivalence_tests(
 
     ok = True
     if len(original_frames) != len(converted_frames):
-        print(f"    [FAIL] frame count: {len(original_frames)} != {len(converted_frames)}")
+        logger.warning("[FAIL] frame count: %d != %d", len(original_frames), len(converted_frames))
         return False
 
-    print(f"    [PASS] frame count: {len(converted_frames)}")
+    logger.info("[PASS] frame count: %d", len(converted_frames))
 
     for iframe, (ref, conv) in enumerate(zip(original_frames, converted_frames)):
         prefix = f"frame {iframe}: " if len(original_frames) > 1 else ""
@@ -190,22 +195,22 @@ def _check_atoms_equivalent(
     ref: Atoms, conv: Atoms, *, output_type: str, prefix: str = ""
 ) -> bool:
     if len(ref) != len(conv):
-        print(f"    [FAIL] {prefix}atom count: {len(ref)} != {len(conv)}")
+        logger.warning("[FAIL] %satom count: %d != %d", prefix, len(ref), len(conv))
         return False
 
-    print(f"    [PASS] {prefix}atom count: {len(ref)}")
+    logger.info("[PASS] %satom count: %d", prefix, len(ref))
     ok = True
 
     if Counter(ref.symbols) == Counter(conv.symbols):
-        print(f"    [PASS] {prefix}composition")
+        logger.info("[PASS] %scomposition", prefix)
     else:
-        print(f"    [FAIL] {prefix}composition")
+        logger.warning("[FAIL] %scomposition", prefix)
         ok = False
 
     if np.allclose(ref.cell, conv.cell, atol=1e-6):
-        print(f"    [PASS] {prefix}cell")
+        logger.info("[PASS] %scell", prefix)
     else:
-        print(f"    [FAIL] {prefix}cell")
+        logger.warning("[FAIL] %scell", prefix)
         ok = False
 
     reference_positions = _scaled_positions(ref)
@@ -222,9 +227,9 @@ def _check_atoms_equivalent(
     periodic = np.ones(3, dtype=bool) if ref.pbc is None else np.asarray(ref.pbc, dtype=bool)
     delta[:, periodic] -= np.rint(delta[:, periodic])
     if np.allclose(delta, 0.0, atol=1e-7, rtol=0.0):
-        print(f"    [PASS] {prefix}fractional positions")
+        logger.info("[PASS] %sfractional positions", prefix)
     else:
-        print(f"    [FAIL] {prefix}fractional positions differ")
+        logger.warning("[FAIL] %sfractional positions differ", prefix)
         ok = False
 
     return ok

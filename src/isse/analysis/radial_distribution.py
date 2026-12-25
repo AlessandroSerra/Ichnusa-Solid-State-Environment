@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from itertools import chain, combinations_with_replacement
+from logging import getLogger
 
 import numpy as np
 from numpy.typing import NDArray
@@ -10,6 +11,8 @@ from .._cpp import compute_partial_rdf, compute_rdf
 from ..core.structures import Atoms, Trajectory
 from ..helpers.geometry import _is_orthorhombic
 from ..helpers.minkowski_reduce import minkowski_reduce
+
+logger = getLogger(__name__)
 
 _CELL_ATOL = 1e-12
 
@@ -95,8 +98,9 @@ def calculate_rdf(
     r_lim = 0.5 * min_cell_vector_norm
 
     if r_max > r_lim:
-        print(
-            f"Requested r_max={r_max:.3f} exceeds cell limit. Defaulting to r_max={r_lim}\n"
+        logger.warning(
+            "Requested RDF r_max=%.3g exceeds the cell limit; using r_max=%.3g.",
+            r_max, r_lim,
         )
         r_max = r_lim
 
@@ -126,13 +130,12 @@ def calculate_rdf(
         first_frame, frames, symbols, reference_cell, batch_size
     ):
         n_frames_batch = positions.shape[0]
-        if n_threads > n_frames_batch:
-            print(
-                f"Unable to use more threads than frames, adjusted n_theads to {positions.shape[0]}\nRemember: from great power comes grat responsibility\n"
+        effective_n_threads = min(n_threads, n_frames_batch)
+        if effective_n_threads < n_threads:
+            logger.warning(
+                "RDF requested %d threads for a batch of %d frames; using %d.",
+                n_threads, n_frames_batch, effective_n_threads,
             )
-            effective_n_threads = positions.shape[0]
-        else:
-            effective_n_threads = n_threads
 
         if species_ids is not None and pair_matrix is not None:
             bin_centers, batch_rdf = compute_partial_rdf(

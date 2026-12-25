@@ -1,3 +1,5 @@
+from logging import INFO, WARNING
+
 import numpy as np
 import pytest
 
@@ -28,14 +30,18 @@ def test_convert_extxyz_to_lammps_preserves_fractional_physical_time(tmp_path, o
     assert restored.info == {"timestep": "0", "time": "0.5"}
 
 
-def test_equivalence_rejects_changed_positions(tmp_path, original):
+def test_equivalence_rejects_changed_positions(tmp_path, original, caplog, capsys):
     path = tmp_path / "shifted.xyz"
     shifted = Atoms(
         symbols=original.symbols, cell=original.cell, positions=original.positions + 2.0,
     )
     write(path, shifted, format="extxyz")
 
+    caplog.set_level("INFO", logger="isse.io.convert")
     assert run_equivalence_tests(original, path, "extxyz") is False
+    assert ("isse.io.convert", INFO, "[PASS] frame count: 1") in caplog.record_tuples
+    assert ("isse.io.convert", WARNING, "[FAIL] fractional positions differ") in caplog.record_tuples
+    assert capsys.readouterr() == ("", "")
 
 
 @pytest.mark.parametrize(
