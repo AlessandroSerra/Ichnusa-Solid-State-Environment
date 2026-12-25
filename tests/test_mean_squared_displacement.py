@@ -138,6 +138,21 @@ class MSDTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "mixed availability of timestep"):
             calculate_msd(frames[1:])
 
+    def test_physical_time_takes_precedence_over_step_counter(self):
+        positions = np.zeros((3, 1, 3))
+        for counters in (None, [10, 20, 35]):
+            frames = make_frames(positions, times=counters)
+            for i, frame in enumerate(frames):
+                frame.info["time"] = str(i * 0.5)
+            lag_time, msd = calculate_msd(frames)
+            assert_array_equal(lag_time, [0., 0.5, 1.])
+            assert_array_equal(msd, [0., 0., 0.])
+            for index in (0, -1):
+                time = frames[index].info.pop("time")
+                with self.assertRaisesRegex(ValueError, "mixed availability of time metadata"):
+                    calculate_msd(frames)
+                frames[index].info["time"] = time
+
     def test_invalid_options(self):
         frames = make_frames(np.zeros((3, 1, 3)))
         with self.assertRaisesRegex(ValueError, "at least one frame"):

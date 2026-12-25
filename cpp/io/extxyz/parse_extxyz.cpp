@@ -9,7 +9,6 @@
 #include <filesystem>
 #include <fstream>
 #include <iosfwd>
-#include <iostream>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -134,9 +133,9 @@ bool string_to_bool(std::string_view str) {
   if (str.empty()) {
     throw std::invalid_argument("Empty boolean field");
   }
-  if (str == "T") {
+  if (str == "T" || str == "true" || str == "True" || str == "TRUE") {
     return true;
-  } else if (str == "F") {
+  } else if (str == "F" || str == "false" || str == "False" || str == "FALSE") {
     return false;
   } else {
     throw std::invalid_argument("Invalid character in PBC field");
@@ -200,27 +199,49 @@ PropertiesLayout parse_properties(const std::string &properties) {
 std::vector<std::string> tokenize_header(const std::string &header) {
   std::vector<std::string> tokens;
   std::string token;
-  bool inside_quotes = false;
+  char closing = '\0';
+  bool escaped = false;
+  bool closed_legacy_array = false;
 
-  for (auto &s : header) {
-    if (s == '"') {
-      inside_quotes = !inside_quotes;
-    } else if (std::isspace(static_cast<unsigned char>(s)) && !inside_quotes) {
+  for (char s : header) {
+    if (closing != '\0') {
+      if (escaped) {
+        token += s == 'n' ? '\n' : s;
+        escaped = false;
+      } else if (closing == '"' && s == '\\') {
+        escaped = true;
+      } else if (s == closing) {
+        closed_legacy_array = closing != '"';
+        closing = '\0';
+      } else {
+        token += s;
+      }
+    } else if (std::isspace(static_cast<unsigned char>(s))) {
       if (!token.empty()) {
         tokens.push_back(token);
         token.clear();
       }
+      closed_legacy_array = false;
+    } else if (closed_legacy_array) {
+      throw std::invalid_argument("Expected whitespace after legacy array in ExtXYZ header");
+    } else if (s == '"') {
+      closing = '"';
+    } else if ((s == '\'' || s == '{') && token.size() > 1 &&
+               token.find('=') == token.size() - 1) {
+      closing = s == '{' ? '}' : '\'';
     } else {
       token += s;
     }
   }
 
+  if (closing == '"') {
+    throw std::invalid_argument("Unclosed quotation mark in ExtXYZ header");
+  }
+  if (closing != '\0') {
+    throw std::invalid_argument("Unclosed legacy array in ExtXYZ header");
+  }
   if (!token.empty()) {
     tokens.push_back(token);
-  }
-
-  if (inside_quotes) {
-    throw std::invalid_argument("Unclosed quotation mark in ExtXYZ header");
   }
 
   return tokens;
@@ -496,8 +517,7 @@ FrameData read_frame(std::istream &file, std::streampos offset) {
     }
 
     if (has_groups) {
-      frame.groups[i] =
-          static_cast<double>(parse_non_negative_int(values[group_col]));
+      frame.groups[i] = parse_non_negative_int(values[group_col]);
     }
   }
 
@@ -588,13 +608,7 @@ std::vector<FrameData> read_frames(const std::string &filename,
 
   const std::size_t n_frames = offsets.size();
 
-  if (n_threads > n_frames) {
-    std::cerr << "Warning: requested " << n_threads << " threads for "
-              << n_frames << " frames. Reducing thread count to " << n_frames
-              << '\n';
-
-    n_threads = n_frames;
-  }
+  n_threads = std::min(n_threads, n_frames);
 
   std::vector<FrameData> frames(n_frames);
 

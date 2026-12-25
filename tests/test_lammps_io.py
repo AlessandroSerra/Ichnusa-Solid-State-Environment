@@ -1,8 +1,252 @@
 import numpy as np
 import pytest
 
-from isse.core.structures import Atoms
-from isse.io import parse_lammps_data, parse_lammps_dump, read, write_lammps_data
+from isse.core.structures import Atoms, Trajectory
+from isse.io import parse_lammps_data, parse_lammps_dump, read, write, write_lammps_data
+
+
+def test_dump_writer_preserves_per_atom_masses(tmp_path):
+    masses = np.array([np.nextafter(28.0, np.inf), 30.0])
+    atoms = Atoms(
+        symbols=["Si", "Si"], positions=np.array([[0., 0., 0.], [1., 0., 0.]]),
+        cell=5 * np.eye(3), masses=masses,
+    )
+    path = tmp_path / "isotopes.dump"
+    write(path, atoms, format="lammps-dump", units="metal")
+
+    restored = read(path, format="lammps-dump", units="metal", symbols=["Si"])[0]
+    np.testing.assert_array_equal(restored.masses, masses)
+    np.testing.assert_array_equal(restored.arrays["type"], [1, 1])
+
+
+@pytest.mark.parametrize("second_mass", [30., np.nextafter(28., np.inf)])
+def test_data_writer_rejects_mixed_masses_within_type(tmp_path, second_mass):
+    atoms = Atoms(
+        symbols=["Si", "Si"], positions=np.array([[0., 0., 0.], [1., 0., 0.]]),
+        cell=5 * np.eye(3), masses=np.array([28., second_mass]),
+    )
+    path = tmp_path / "isotopes.data"
+    path.write_text("existing file\n")
+
+    with pytest.raises(ValueError, match="different masses.*Si"):
+        write(path, atoms, format="lammps-data", units="metal")
+    assert path.read_text() == "existing file\n"
+
+
+@pytest.mark.parametrize("file_format", ["lammps-data", "lammps-dump"])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_lammps_writers_use_uniform_or_tabulated_masses(tmp_path, file_format, explicit):
+    masses = np.array([30., 17., 30.]) if explicit else None
+    atoms = Atoms(
+        symbols=["Si", "O", "Si"], positions=np.zeros((3, 3)),
+        cell=5 * np.eye(3), masses=masses,
+    )
+    path = tmp_path / "uniform.lammps"
+    write(path, atoms, format=file_format, units="metal")
+    restored = read(path, format=file_format, units="metal", symbols=["Si", "O"])
+    if file_format == "lammps-dump":
+        restored = restored[0]
+    expected = masses if explicit else [28.085, 15.999, 28.085]
+    np.testing.assert_array_equal(restored.masses, expected)
+
+
+@pytest.mark.parametrize("fractional", [False, True])
+def test_dump_writer_round_trips_base_and_unwrapped_positions(tmp_path, fractional):
+    cell = np.array([[4., 0., 0.], [1., 6., 0.], [0.5, 0.75, 8.]])
+    positions = np.array([[1., 2., 3.]])
+    unwrapped = positions + np.array([[2, -1, 1]]) @ cell
+    frames = [
+        Atoms(
+            symbols=["Si"], positions=positions, cell=cell,
+            unwrapped_positions=images,
+        )
+        for images in (unwrapped, None)
+    ]
+    path = tmp_path / "images.dump"
+    write(path, frames, format="lammps-dump", units="metal", fractional=fractional)
+
+    headers = [line.split()[2:] for line in path.read_text().splitlines()
+               if line.startswith("ITEM: ATOMS ")]
+    base_columns = ["xs", "ys", "zs"] if fractional else ["x", "y", "z"]
+    assert headers == [
+        ["id", "type", "mass", *base_columns, "xu", "yu", "zu"],
+        ["id", "type", "mass", *base_columns],
+    ]
+    trajectory = read(path, format="lammps-dump", units="metal", symbols=["Si"])
+    np.testing.assert_allclose(trajectory[0].positions, positions, rtol=0., atol=1e-14)
+    np.testing.assert_array_equal(trajectory[0].unwrapped_positions, unwrapped)
+    assert trajectory[1].unwrapped_positions is None
+
+
+@pytest.mark.parametrize("triclinic", [False, True])
+def test_dump_round_trips_periodicity_per_frame(tmp_path, triclinic):
+    cell = np.array([[4., 0., 0.], [1., 6., 0.], [0.5, 0.75, 8.]])
+    if not triclinic:
+        cell = np.diag(cell.diagonal())
+    frames = [
+        Atoms(symbols=["Si"], positions=np.zeros((1, 3)), cell=cell, pbc=pbc)
+        for pbc in ([True, False, True], [False, False, False], None)
+    ]
+    path = tmp_path / "periodicity.dump"
+    write(path, frames, format="lammps-dump", units="metal")
+    boundary_fields = [line.split()[-3:] for line in path.read_text().splitlines()
+                       if line.startswith("ITEM: BOX BOUNDS")]
+    assert boundary_fields == [["pp", "ff", "pp"], ["ff", "ff", "ff"], ["pp", "pp", "pp"]]
+    restored = list(read(path, format="lammps-dump", units="metal", symbols=["Si"]))
+    assert [frame.pbc for frame in restored] == [
+        [True, False, True], [False, False, False], [True, True, True],
+    ]
+    for frame in restored:
+        np.testing.assert_array_equal(frame.cell, cell)
+
+
+@pytest.mark.parametrize("flags, expected", [(" pp fm sm", [True, False, False]), ("", None)])
+def test_dump_reads_mixed_boundary_styles_and_missing_flags(tmp_path, flags, expected):
+    path = tmp_path / "boundary.dump"
+    frame = _dump_frame(0, "id type x y z", "1 1 1 2 3\n2 1 2 3 4")
+    path.write_text(frame.replace("ITEM: BOX BOUNDS pp pp pp", f"ITEM: BOX BOUNDS{flags}"))
+    restored = read(path, format="lammps-dump", units="metal", symbols=["Si"])[0]
+    assert restored.pbc == expected
+
+
+def test_dump_writer_assigns_stable_type_ids_in_one_pass(tmp_path):
+    frames = [
+        Atoms(
+            symbols=symbols, positions=np.zeros((len(symbols), 3)), cell=5 * np.eye(3),
+            arrays={"id": np.array(ids)},
+        )
+        for symbols, ids in (
+            (["Si", "O"], [1, 2]),
+            (["O", "Si"], [2, 1]),
+            (["C", "O"], [3, 2]),
+            (["C", "Si"], [3, 1]),
+        )
+    ]
+    source = tmp_path / "source"
+    source.touch()
+    reads = []
+
+    def read_frame(path, offset):
+        reads.append(offset)
+        return frames[offset]
+
+    trajectory = Trajectory(source, range(len(frames)), read_frame)
+    target = tmp_path / "stable_types.dump"
+    write(target, trajectory, format="lammps-dump", units="metal")
+    assert reads == [0, 1, 2, 3]
+
+    restored = list(read(target, format="lammps-dump", units="metal", symbols=["Si", "O", "C"]))
+    assert [frame.arrays["type"].tolist() for frame in restored] == [[1, 2], [1, 2], [2, 3], [1, 3]]
+    assert [frame.symbols for frame in restored] == [["Si", "O"], ["Si", "O"], ["O", "C"], ["Si", "C"]]
+
+
+@pytest.mark.parametrize("units, file_time", [("real", "0.5"), ("metal", "0.0005")])
+def test_lammps_dump_round_trips_physical_time_and_step(tmp_path, units, file_time):
+    source = tmp_path / "timed.xyz"
+    source.write_text(
+        '1\nLattice="5 0 0 0 5 0 0 0 5" Properties=species:S:1:pos:R:3 Time=0.5\n'
+        "Si 1 2 3\n"
+    )
+    frame = read(source, format="extxyz")[0]
+    frame.info["timestep"] = "9007199254740993.0"
+    path = tmp_path / "timed.dump"
+    write(path, frame, format="lammps-dump", units=units)
+    assert path.read_text().splitlines()[:4] == [
+        "ITEM: TIME", file_time, "ITEM: TIMESTEP", "9007199254740993",
+    ]
+    restored = read(path, format="lammps-dump", units=units, symbols=["Si"])[0]
+    assert float(restored.info["time"]) == 0.5
+    assert restored.info["timestep"] == "9007199254740993"
+    np.testing.assert_array_equal(restored.positions, frame.positions)
+    output = tmp_path / "restored.xyz"
+    write(output, restored, format="extxyz")
+    assert float(read(output, format="extxyz")[0].info["time"]) == 0.5
+
+
+def test_dump_index_handles_optional_time_per_frame(tmp_path):
+    first = _dump_frame(17, "id type x y z", "1 1 1 2 3\n2 1 2 3 4")
+    second = first.replace("TIMESTEP\n17", "TIMESTEP\n18")
+    path = tmp_path / "mixed_time.dump"
+    path.write_text(first + "ITEM: TIME\n0.0005\n" + second)
+    trajectory = read(path, format="lammps-dump", units="metal", symbols=["Si"])
+    assert len(trajectory) == 2
+    assert float(trajectory[1].info["time"]) == 0.5
+    assert trajectory[0].info == {"timestep": "17"}
+    assert trajectory[1].info["timestep"] == "18"
+
+
+@pytest.mark.parametrize("value", ["nan", "not-a-time", "1e308"])
+def test_dump_reads_invalid_physical_time_only_when_frame_is_requested(tmp_path, value):
+    frame = _dump_frame(17, "id type x y z", "1 1 1 2 3\n2 1 2 3 4")
+    path = tmp_path / "invalid_time.dump"
+    path.write_text(f"ITEM: TIME\n{value}\n{frame}")
+    trajectory = read(path, format="lammps-dump", units="metal", symbols=["Si"])
+    assert len(trajectory) == 1
+    with pytest.raises(ValueError, match="time must be finite and numeric"):
+        trajectory[0]
+
+
+def test_dump_writer_assigns_frame_index_when_step_is_missing(tmp_path):
+    frames = [
+        Atoms(symbols=["Si"], positions=np.zeros((1, 3)), cell=np.eye(3), info={"time": time})
+        for time in ("0.0", "0.5")
+    ]
+    path = tmp_path / "inferred_steps.dump"
+    write(path, frames, format="lammps-dump", units="metal")
+    restored = list(read(path, format="lammps-dump", units="metal", symbols=["Si"]))
+    assert [frame.info["timestep"] for frame in restored] == ["0", "1"]
+    assert [float(frame.info["time"]) for frame in restored] == [0., 0.5]
+
+
+@pytest.mark.parametrize("step", [0.5, "0.5", "1.000000000000000001", "nan", np.inf, True])
+def test_dump_writer_rejects_nonintegral_step_counters(tmp_path, step):
+    atoms = Atoms(
+        symbols=["Si"], positions=np.zeros((1, 3)), cell=np.eye(3), info={"timestep": step},
+    )
+    path = tmp_path / "invalid_step.dump"
+    with pytest.raises(ValueError, match=r"Frame 0.*timestep.*integer"):
+        write(path, atoms, format="lammps-dump", units="metal")
+    assert not path.exists() or path.read_bytes() == b""
+
+
+@pytest.mark.parametrize("file_format", ["lammps-data", "lammps-dump"])
+@pytest.mark.parametrize(
+    "cell, message",
+    [
+        (np.diag([-2., -3., 4.]), "positive"),
+        (np.diag([2., 0., 4.]), "positive"),
+        (np.diag([2., 3., np.nan]), "finite"),
+        (np.diag([np.inf, 3., 4.]), "finite"),
+        (np.array([[2., 0., 0.], [np.inf, 3., 0.], [0., 0., 4.]]), "finite"),
+    ],
+)
+def test_lammps_writers_reject_invalid_box_lengths_or_tilts(tmp_path, file_format, cell, message):
+    atoms = Atoms(symbols=["Si"], positions=np.zeros((1, 3)), cell=cell)
+    path = tmp_path / "box.lammps"
+    if file_format == "lammps-data":
+        path.write_text("existing file\n")
+    with pytest.raises(ValueError, match=rf"LAMMPS.*cell.*{message}"):
+        write(path, atoms, format=file_format, units="metal")
+    if file_format == "lammps-data":
+        assert path.read_text() == "existing file\n"
+    else:
+        assert not path.exists() or path.read_bytes() == b""
+
+
+def test_dump_writer_keeps_completed_frames_when_later_box_is_invalid(tmp_path):
+    cell = np.array([[4., 0., 0.], [-1., 6., 0.], [0.5, -0.75, 8.]])
+    first = Atoms(symbols=["Si"], positions=np.zeros((1, 3)), cell=cell)
+    invalid = Atoms(
+        symbols=["Si"], positions=np.zeros((1, 3)), cell=np.diag([4., 6., 0.]),
+        info={"time": "0.5"},
+    )
+    path = tmp_path / "negative_tilt.dump"
+    with pytest.raises(ValueError, match="positive"):
+        write(path, [first, invalid], format="lammps-dump", units="metal")
+    trajectory = read(path, format="lammps-dump", units="metal", symbols=["Si"])
+    assert len(trajectory) == 1
+    assert "ITEM: TIME\n" not in path.read_text()
+    np.testing.assert_array_equal(trajectory[0].cell, cell)
 
 
 _DATA = """LAMMPS data file

@@ -54,9 +54,10 @@ def calculate_msd(
     -------
     ndarray or tuple of ndarray
         MSD in Å² at frame lags ``0, every, 2*every, ...`` up to ``max_lag``.
-        If frames have ``info["timestep"]`` metadata, return ``(lag_time, msd)``
-        with lag times in the metadata's units (e.g. simulation steps for
-        LAMMPS dumps). If no frames have timing metadata, return only ``msd``.
+        If frames have ``info["time"]``, return ``(lag_time, msd)`` with lag
+        times in fs. Without physical times, ``info["timestep"]`` is used when
+        available, without unit conversion (e.g. in simulation steps for a
+        LAMMPS dump). If no frames have timing metadata, return only ``msd``.
         Partial, non-finite, or nonuniform timing metadata raises ``ValueError``.
 
     Notes
@@ -155,18 +156,22 @@ def _collect_displacements(
         weights /= weights.sum()
 
     positions = np.empty((len(trajectory), n_selected, 3), dtype=np.float64)
-    frame_times = np.empty(len(trajectory)) if "timestep" in first.info else None
-    first_timestep = None
+    use_physical_time = "time" in first.info
+    time_key = "time" if use_physical_time else "timestep"
+    frame_times = np.empty(len(trajectory)) if time_key in first.info else None
+    first_time = None
     origin = None
     for i, frame in enumerate(chain((first,), frames)):
-        if ("timestep" in frame.info) != (frame_times is not None):
-            raise ValueError(f"frame {i}: mixed availability of timestep metadata")
+        if ("time" in frame.info) != use_physical_time:
+            raise ValueError(f"frame {i}: mixed availability of time metadata")
+        if (time_key in frame.info) != (frame_times is not None):
+            raise ValueError(f"frame {i}: mixed availability of {time_key} metadata")
         if frame_times is not None:
-            timestep = _parse_timestep(str(frame.info["timestep"]), i)
-            if first_timestep is None:
-                first_timestep = timestep
+            time = _parse_timestep(str(frame.info[time_key]), i)
+            if first_time is None:
+                first_time = time
             try:
-                frame_times[i] = timestep - first_timestep
+                frame_times[i] = time - first_time
             except OverflowError as exc:
                 raise ValueError(f"frame {i}: relative timestep must be finite") from exc
             if not np.isfinite(frame_times[i]):

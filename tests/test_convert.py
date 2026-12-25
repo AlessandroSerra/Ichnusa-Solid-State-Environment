@@ -16,6 +16,18 @@ def original():
     )
 
 
+def test_convert_extxyz_to_lammps_preserves_fractional_physical_time(tmp_path, original):
+    source = tmp_path / "timed.xyz"
+    target = tmp_path / "timed.dump"
+    original.info["time"] = "0.5"
+    write(source, original, format="extxyz")
+
+    convert(source, target, "extxyz", "lammps-dump", output_units="metal")
+
+    restored = read(target, format="lammps-dump", units="metal")[0]
+    assert restored.info == {"timestep": "0", "time": "0.5"}
+
+
 def test_equivalence_rejects_changed_positions(tmp_path, original):
     path = tmp_path / "shifted.xyz"
     shifted = Atoms(

@@ -48,12 +48,13 @@ nb::object buffer_to_numpy(Container &values, std::size_t n_columns,
     return nb::none();
   }
 
+  using Scalar = typename Container::value_type;
   if (n_columns == 1) {
-    return nb::ndarray<nb::numpy, double>(values.data(), {values.size()}, owner)
+    return nb::ndarray<nb::numpy, Scalar>(values.data(), {values.size()}, owner)
         .cast();
   }
 
-  return nb::ndarray<nb::numpy, double>(
+  return nb::ndarray<nb::numpy, Scalar>(
              values.data(), {values.size() / n_columns, n_columns}, owner)
       .cast();
 }

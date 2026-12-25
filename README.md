@@ -114,6 +114,23 @@ atoms = parse_lammps(
 )
 ```
 
+When writing a LAMMPS dump, explicit masses are preserved per atom. For
+`lammps-data`, the `atom_style atomic` writer assigns one type per chemical
+symbol and rejects different masses within a type rather than averaging them.
+Both writers use tabulated masses if `Atoms.masses` is absent. LAMMPS dump
+I/O preserves which directions are periodic (`pp`) but not the specific
+nonperiodic boundary style. Nonperiodic directions are written as fixed
+(`ff`); absent `Atoms.pbc` is written as `pp pp pp`. The dump writer assigns
+one type ID per symbol in order of first appearance across the trajectory;
+it does not reuse type IDs stored in `Atoms.arrays`.
+
+Physical time and step count are separate metadata. `info["time"]` stores
+physical time in fs: ExtXYZ uses `Time`, and LAMMPS dumps use `ITEM: TIME`
+(fs with `real`, ps with `metal`). `info["timestep"]` stores the integer
+LAMMPS `ITEM: TIMESTEP` counter. If no counter is supplied, the dump writer
+uses the frame index. ExtXYZ does not use this counter; when `info["time"]`
+is absent its writer retains the historical frame-index fallback for `Time`.
+
 ## Basic usage
 
 ### Read a POSCAR
@@ -243,7 +260,8 @@ Main fields:
 - `masses`: optional `(n_atoms,)` array in amu.
 - `forces`: optional `(n_atoms, 3)` array in eV/Å.
 - `arrays`: extra per-atom arrays such as `id`, `type`, or `groups`.
-- `info`: frame/configuration metadata such as `timestep` or POSCAR header.
+- `info`: frame/configuration metadata such as `time` (physical time in fs),
+  `timestep` (LAMMPS step counter), or the POSCAR header.
 
 Cell convention:
 
@@ -285,10 +303,10 @@ lag_time, li_msd = calculate_msd(timed_trajectory, every=2, species="Li", remove
 ```
 
 `every` sets the output lag interval in frames (default: `1`). MSD still uses
-all available time origins at each reported lag. If frames have `info["timestep"]`
-metadata, ISSE returns `(lag_time, msd)` with a zero-based lag axis in the metadata's
-units. LAMMPS dump timestamps are simulation step numbers, not physical times.
-Timing metadata, when present, must be available for every frame, strictly
+all available time origins at each reported lag. With `info["time"]`, ISSE
+returns `(lag_time, msd)` with a zero-based lag axis in fs. Without physical times,
+it can instead use `info["timestep"]` without conversion (e.g. in LAMMPS simulation
+steps). The selected timing metadata must be available for every frame, strictly
 increasing, and uniformly spaced.
 
 By default, ISSE uses explicit unwrapped coordinates if available throughout; otherwise it

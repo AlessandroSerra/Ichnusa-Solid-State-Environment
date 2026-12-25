@@ -2,7 +2,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
+
 from ..core.structures import Atoms, Trajectory
+from ._time import parse_physical_time
+
+_MAX_GROUP_ID = np.iinfo(np.intc).max
 
 
 def write_extxyz(
@@ -21,12 +26,25 @@ def write_extxyz(
         the supported ExtXYZ subset. A list of ``Atoms`` is accepted for
         in-memory trajectories. Each frame must provide symbols, cell and
         Cartesian positions. Optional velocities, forces, unwrapped positions,
-        masses, groups and timestep metadata are written when present.
+        masses, groups, physical time, and periodic boundary flags are
+        written when present. If ``pbc`` is ``None``, the field is omitted;
+        ISSE reads an omitted field as fully periodic. If present, ``groups``
+        must be an integer array of shape ``(n_atoms,)`` containing non-negative
+        IDs within the native reader's ``int`` range. The reader returns them
+        as ``int64``. ``info["time"]``, when present, must be a finite real
+        number or a numeric string in fs, not a boolean. If omitted, the
+        zero-based frame index is written as ``Time`` for compatibility.
+        ``info["timestep"]`` is a step counter and is not used by this writer.
 
     Returns
     -------
     None
         The function writes the file and returns ``None``.
+
+    Raises
+    ------
+    ValueError
+        If a frame contains invalid group IDs or physical time metadata.
     """
     with Path(filename).open("w") as file:
         for iframe, atoms in enumerate(_iter_trajectory(trajectory)):
@@ -39,16 +57,30 @@ def write_extxyz(
                 properties.append("unwrapped_position:R:3")
             if atoms.masses is not None:
                 properties.append("mass:R:1")
+            groups = None
             if "groups" in atoms.arrays:
+                groups = np.asarray(atoms.arrays["groups"])
+                if groups.shape != (len(atoms),):
+                    raise ValueError(f"Frame {iframe} groups must have shape (n_atoms,)")
+                if groups.dtype.kind not in ("i", "u"):
+                    raise ValueError(f"Frame {iframe} groups must have an integer dtype")
+                if np.any(groups < 0) or np.any(groups > _MAX_GROUP_ID):
+                    raise ValueError(
+                        f"Frame {iframe} groups must be in the range [0, {_MAX_GROUP_ID}]"
+                    )
                 properties.append("group:I:1")
 
-            timestep = atoms.info.get("timestep", str(iframe))
-            lattice = " ".join(f"{value:.16g}" for value in atoms.cell.reshape(-1))
-            file.write(f"{len(atoms)}\n")
-            file.write(
-                f'Lattice="{lattice}" Properties={":".join(properties)} '
-                f"Time={timestep}\n"
+            time = (
+                repr(parse_physical_time(atoms.info["time"], iframe))
+                if "time" in atoms.info
+                else str(iframe)
             )
+            lattice = " ".join(f"{value:.16g}" for value in atoms.cell.reshape(-1))
+            header = f'Lattice="{lattice}" Properties={":".join(properties)} Time={time}'
+            if atoms.pbc is not None:
+                flags = " ".join("T" if periodic else "F" for periodic in atoms.pbc)
+                header += f' pbc="{flags}"'
+            file.write(f"{len(atoms)}\n{header}\n")
 
             for iatom, symbol in enumerate(atoms.symbols):
                 values = [symbol]
@@ -63,8 +95,8 @@ def write_extxyz(
                     )
                 if atoms.masses is not None:
                     values.append(f"{atoms.masses[iatom]:.16g}")
-                if "groups" in atoms.arrays:
-                    values.append(str(int(atoms.arrays["groups"][iatom])))
+                if groups is not None:
+                    values.append(str(groups[iatom]))
                 file.write(" ".join(values) + "\n")
 
 

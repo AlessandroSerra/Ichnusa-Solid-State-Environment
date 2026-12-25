@@ -127,7 +127,8 @@ def write(
         Required for LAMMPS output.
     fractional : bool, optional
         Write fractional coordinates for VASP or scaled coordinates for
-        LAMMPS dumps. Default is False.
+        LAMMPS dumps. The default is ``False``. ExtXYZ and LAMMPS data
+        reject ``True``.
     """
     write_file(filename, data, file_type=format, units=units, fractional=fractional)
 
@@ -157,8 +158,9 @@ def write_file(
         LAMMPS unit style for LAMMPS outputs. Required when writing LAMMPS
         output formats.
     fractional : bool, optional
-        Write fractional/scaled coordinates where supported. The default is
-        ``False``.
+        Write fractional coordinates for VASP or scaled coordinates for
+        LAMMPS dumps. The default is ``False``. ExtXYZ and LAMMPS data
+        reject ``True``.
 
     Returns
     -------
@@ -189,6 +191,8 @@ def write_file(
         return
 
     if file_type == "extxyz":
+        if fractional:
+            raise ValueError("fractional=True is not supported for extxyz output.")
         write_extxyz(filename, atoms_or_trajectory)
         return
 

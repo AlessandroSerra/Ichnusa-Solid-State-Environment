@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <iosfwd>
 #include <optional>
 #include <string>
@@ -42,7 +43,7 @@ struct FrameData {
   std::vector<double> forces;
   std::vector<double> unwrapped_positions;
   std::vector<double> masses;
-  std::vector<double> groups;
+  std::vector<std::int64_t> groups;
 };
 
 TrajectoryIndex index_frames(const std::string &filename);

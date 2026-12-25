@@ -5,7 +5,7 @@ from itertools import chain
 from logging import getLogger
 from pathlib import Path
 from collections.abc import Iterator, Sequence
-from typing import TextIO
+from typing import BinaryIO, TextIO
 
 import numpy as np
 
@@ -340,10 +340,13 @@ def parse_lammps_dump(
     Each frame is sorted by atom ID when the dump includes an ``id`` column.
     Otherwise, file order is preserved and atom identity across frames depends
     on the order supplied by the simulation. If a ``type`` column is present,
-    it must contain positive integers.
+    it must contain positive integers. Recognized box boundary flags become
+    ``Atoms.pbc``; the specific nonperiodic styles are not retained. The
+    step counter is stored in ``info["timestep"]``. Optional ``ITEM: TIME``
+    is stored separately in ``info["time"]`` in fs.
 
     LAMMPS dump quantities are interpreted using the following units:
-        - time: fs
+        - physical time: fs
         - positions and cell vectors: angstrom
         - velocities: angstrom / fs
         - forces: eV / angstrom
@@ -391,20 +394,10 @@ def parse_lammps_dump(
     with filepath.open("rb") as f:
         while True:
             offset = f.tell()
-            first_line = f.readline()
-
-            if not first_line:
+            frame_header = _read_lammps_dump_header(f, offset)
+            if frame_header is None:
                 break
-
-            if not first_line.startswith(b"ITEM: TIMESTEP"):
-                raise ValueError(f"Invalid LAMMPS frame at byte offset {offset}")
-
-            header = [first_line] + [
-                f.readline() for _ in range(DUMP_HEADER_NLINES - 1)
-            ]
-
-            if any(not line for line in header):
-                raise ValueError(f"Incomplete LAMMPS header at byte offset {offset}")
+            header, _ = frame_header
 
             natoms = int(header[3])
             offsets.append(offset)
@@ -445,6 +438,29 @@ def parse_lammps_dump(
         offsets=offsets,
         reader=frame_reader,
     )
+
+
+def _read_lammps_dump_header(
+    file: BinaryIO, offset: int,
+) -> tuple[list[bytes], bytes | None] | None:
+    first_line = file.readline()
+    if not first_line:
+        return None
+
+    time = None
+    if first_line.rstrip() == b"ITEM: TIME":
+        time = file.readline()
+        first_line = file.readline()
+        if not time or not first_line:
+            raise ValueError(f"Incomplete LAMMPS time header at byte offset {offset}")
+
+    if first_line.rstrip() != b"ITEM: TIMESTEP":
+        raise ValueError(f"Invalid LAMMPS frame at byte offset {offset}")
+
+    header = [first_line] + [file.readline() for _ in range(DUMP_HEADER_NLINES - 1)]
+    if any(not line for line in header):
+        raise ValueError(f"Incomplete LAMMPS dump header at byte offset {offset}")
+    return header, time
 
 
 def _read_frame_lammps_dump(
@@ -497,15 +513,22 @@ def _read_frame_lammps_dump(
     with filepath.open("rb") as file:
         file.seek(offset)
 
-        header = [file.readline() for _ in range(DUMP_HEADER_NLINES)]
-
-        if any(not line for line in header):
-            raise ValueError(f"Incomplete LAMMPS dump header at offset {offset}")
-
-        if not header[0].startswith(b"ITEM: TIMESTEP"):
-            raise ValueError(f"Invalid LAMMPS frame at offset {offset}")
+        frame_header = _read_lammps_dump_header(file, offset)
+        if frame_header is None:
+            raise ValueError(f"Incomplete LAMMPS dump header at byte offset {offset}")
+        header, time_token = frame_header
 
         timestep = int(header[1])
+        info = {"timestep": str(timestep)}
+        if time_token is not None:
+            message = f"LAMMPS dump time must be finite and numeric at byte offset {offset}"
+            try:
+                time = float(time_token) * time_factor
+            except ValueError as exc:
+                raise ValueError(message) from exc
+            if not np.isfinite(time):
+                raise ValueError(message)
+            info["time"] = str(time)
         natoms = int(header[3])
 
         box_header = header[4].decode("utf-8").strip()
@@ -518,7 +541,7 @@ def _read_frame_lammps_dump(
     if any(not line for line in atom_lines):
         raise ValueError(f"Incomplete LAMMPS dump frame at timestep {timestep}")
 
-    cell, origin = _parse_lammps_dump_box(
+    cell, origin, pbc = _parse_lammps_dump_box(
         box_header,
         box_lines,
     )
@@ -723,14 +746,15 @@ def _read_frame_lammps_dump(
         masses=masses,
         forces=forces,
         arrays=arrays,
-        info={"timestep": str(timestep)},
+        pbc=pbc,
+        info=info,
     )
 
 
 def _parse_lammps_dump_box(
     box_header: str,
     box_lines: list[str],
-) -> tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, list[bool] | None]:
     """
     Parse orthogonal or triclinic box bounds from a LAMMPS dump frame.
 
@@ -754,11 +778,25 @@ def _parse_lammps_dump_box(
         Simulation cell with shape ``(3, 3)`` and lattice vectors stored by row.
     origin : numpy.ndarray
         Lower box origin with shape ``(3,)``.
+    pbc : list of bool or None
+        Periodicity along each cell direction, if boundary flags are recognized.
     """
 
     values = [list(map(float, line.split())) for line in box_lines]
+    box_fields = box_header.split()[3:]
+    tilts = ("xy", "xz", "yz")
+    triclinic = all(tilt in box_fields for tilt in tilts)
+    boundary = box_fields
+    if triclinic:
+        boundary = [field for field in box_fields if field not in tilts]
+    pbc = None
+    if len(boundary) == 3 and all(
+        flag == "pp" or (len(flag) == 2 and all(face in "fsm" for face in flag))
+        for flag in boundary
+    ):
+        pbc = [flag == "pp" for flag in boundary]
 
-    if all(tilt in box_header.split() for tilt in ("xy", "xz", "yz")):
+    if triclinic:
         xlo_bound, xhi_bound, xy = values[0]
         ylo_bound, yhi_bound, xz = values[1]
         zlo, zhi, yz = values[2]
@@ -788,7 +826,7 @@ def _parse_lammps_dump_box(
 
     origin = np.array([xlo, ylo, zlo], dtype=np.float64)
 
-    return cell, origin
+    return cell, origin, pbc
 
 
 def _parse_lammps_data_box(

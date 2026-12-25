@@ -59,7 +59,16 @@ def test_read_frames(filepath: Path, n_threads: int) -> None:
             exp_frame.unwrapped_positions,
         )
         npt.assert_array_equal(frame.masses, exp_frame.masses)
-        npt.assert_array_equal(frame.groups, exp_frame.groups)
+        npt.assert_array_equal(frame.groups, np.array([0, 1], dtype=np.int64), strict=True)
+        npt.assert_array_equal(frame.groups, exp_frame.groups, strict=True)
+
+
+def test_native_read_frames_clamps_to_frame_count_silently(filepath: Path, capfd) -> None:
+    filename = str(filepath)
+    offsets = _cpp.index_frames(filename).offsets[:2]
+    frames = _cpp.read_frames(filename, offsets, n_threads=8)
+    assert [frame.timestep for frame in frames] == [0., 10.]
+    assert capfd.readouterr() == ("", "")
 
 
 def test_zero_threads(filepath: Path) -> None:
