@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from functools import partial
+from itertools import chain
 from logging import getLogger
 from pathlib import Path
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from typing import TextIO
 
 import numpy as np
 
@@ -90,6 +92,66 @@ def _atom_id_order(ids: np.ndarray, section: str) -> np.ndarray:
     return order
 
 
+_DATA_BOX_FIELDS = ("xlo xhi", "ylo yhi", "zlo zhi", "xy xz yz")
+_DATA_IGNORED_COUNTS = {
+    "bonds", "angles", "dihedrals", "impropers", "bond types", "angle types",
+    "dihedral types", "improper types", "ellipsoids", "lines", "triangles", "bodies",
+}
+_DATA_SECTION_NAMES = {"masses": "Masses", "atoms": "Atoms", "velocities": "Velocities"}
+
+
+def _read_data_header(file: TextIO) -> tuple[int, int, list[str], str]:
+    """Read the fields needed by the atomic reader and return the first section line."""
+    counts = {}
+    bounds = {}
+    first_section = ""
+    for line in file:
+        fields = line.partition("#")[0].split()
+        if not fields:
+            continue
+        label = " ".join(fields[1:])
+        if label in ("atoms", "atom types"):
+            if label in counts:
+                raise ValueError(f"Duplicate {label!r} count in LAMMPS data header")
+            counts[label] = int(fields[0])
+            if counts[label] < 0:
+                raise ValueError(f"LAMMPS data header {label!r} count cannot be negative")
+        elif label in _DATA_IGNORED_COUNTS:
+            continue
+        else:
+            for box_field in _DATA_BOX_FIELDS:
+                labels = box_field.split()
+                if fields[-len(labels):] == labels:
+                    if len(fields) != 2 * len(labels) or box_field in bounds:
+                        raise ValueError(f"Invalid or duplicate {box_field!r} in LAMMPS data header")
+                    bounds[box_field] = " ".join(fields)
+                    break
+            else:
+                first_section = line
+                break
+
+    for label in ("atoms", "atom types"):
+        if label not in counts:
+            raise ValueError(f"Missing {label!r} count in LAMMPS data header")
+    for label in _DATA_BOX_FIELDS[:3]:
+        if label not in bounds:
+            raise ValueError(f"Missing {label!r} in LAMMPS data header")
+    box_lines = [bounds[label] for label in _DATA_BOX_FIELDS if label in bounds]
+    return counts["atoms"], counts["atom types"], box_lines, first_section
+
+
+def _read_data_rows(
+    file: TextIO, section: str, n_rows: int, widths: tuple[int, ...],
+) -> Iterator[tuple[int, list[str]]]:
+    # LAMMPS skips one physical line after the section keyword, even if nonblank.
+    next(file, "")
+    for index in range(n_rows):
+        fields = next(file, "").partition("#")[0].split()
+        if len(fields) not in widths:
+            raise ValueError(f"Invalid {section} row {index + 1} in LAMMPS data file")
+        yield index, fields
+
+
 def parse_lammps_data(
     filename: str | Path,
     symbols: Sequence[str] | None = None,
@@ -99,9 +161,13 @@ def parse_lammps_data(
     Parse a LAMMPS data file as a single atomistic configuration.
 
     The parser currently supports ``atom_style atomic`` data files, with
-    optional ``Masses`` and ``Velocities`` sections. Numeric atom types must
-    be between 1 and the number of types declared in the file. Atoms are sorted
-    by their LAMMPS atom IDs before constructing the returned ``Atoms`` object.
+    optional ``Masses`` and ``Velocities`` sections and an orthogonal or
+    restricted-triclinic box. Header entries are located by keyword, and
+    trailing comments and blank lines between sections are ignored. As in
+    LAMMPS, the line immediately after a section keyword is skipped.
+    Other sections and optional atomic image flags are not imported.
+    Numeric atom types must be between 1 and the number of types declared
+    in the file. The result is sorted by signed 64-bit LAMMPS atom IDs.
 
     Parsed quantities are converted to the internal units used by the
     package:
@@ -148,102 +214,61 @@ def parse_lammps_data(
 
     with filepath.open("r") as file:
         header = file.readline().strip()
-        file.readline()  # blank line
-
-        n_atoms = int(file.readline().split()[0])
-        n_atom_types = int(file.readline().split()[0])
-
-        file.readline()  # blank line
-
-        box_lines = [file.readline() for _ in range(3)]
-        next_line = file.readline()
-
-        if "xy xz yz" in next_line:
-            box_lines.append(next_line)
-            file.readline()  # blank line
-        else:
-            if next_line.strip():
-                raise ValueError(
-                    f"Expected blank line after box bound, found {next_line!r}"
-                )
-
-        next_line = file.readline().strip()
-
-        if next_line.lower() == "masses":
-            masses_by_type = {}
-
-            file.readline()  # blank line
-
-            for _ in range(n_atom_types):
-                fields = file.readline().split()
-                atom_type = int(fields[0])
-                mass = float(fields[1])
-                masses_by_type[atom_type] = mass
-
-            file.readline()  # blank line
-            atoms_header = file.readline().strip()
-
-        else:
-            atoms_header = next_line
-            logger.warning("No masses found in data file, using symbols.")
-
-        if not atoms_header.lower().startswith("atoms"):
-            raise ValueError(f"Expected 'Atoms' section, found {atoms_header!r}.")
-
-        if "#" in atoms_header and "atomic" not in atoms_header.lower():
-            raise NotImplementedError(
-                f"{atoms_header!r} atom style not implemented. "
-                "Only 'atomic' is currently supported."
-            )
-
-        file.readline()  # blank line
-
+        n_atoms, n_atom_types, box_lines, first_section = _read_data_header(file)
         atom_types: list[int] = []
         atom_ids: list[int] = []
-        positions = np.empty((n_atoms, 3), dtype=np.float64)
+        seen_sections: set[str] = set()
 
-        for atom_index in range(n_atoms):
-            fields = file.readline().split()
+        for line in chain((first_section,), file):
+            keyword, _, comment = line.partition("#")
+            section = _DATA_SECTION_NAMES.get(keyword.strip().lower())
+            if section is None:
+                continue
+            if section in seen_sections:
+                raise ValueError(f"Duplicate {section} section in LAMMPS data file")
+            seen_sections.add(section)
 
-            atom_id = int(fields[0])
-            atom_type = int(fields[1])
-            if not 1 <= atom_type <= n_atom_types:
-                raise ValueError(
-                    f"Invalid LAMMPS atom type {atom_type} in Atoms section; "
-                    f"expected 1 to {n_atom_types}."
-                )
-            atom_ids.append(atom_id)
-            atom_types.append(atom_type)
+            if section == "Masses":
+                masses_by_type = {}
+                for _, fields in _read_data_rows(file, section, n_atom_types, (2,)):
+                    atom_type = int(fields[0])
+                    if not 1 <= atom_type <= n_atom_types or atom_type in masses_by_type:
+                        raise ValueError(f"Invalid or duplicate atom type {atom_type} in Masses section")
+                    masses_by_type[atom_type] = float(fields[1])
+            elif section == "Atoms":
+                style = comment.strip().lower().split(maxsplit=1)
+                if style and style[0] != "atomic":
+                    raise NotImplementedError(
+                        f"{style[0]!r} atom style not implemented. "
+                        "Only 'atomic' is currently supported."
+                    )
+                positions = np.empty((n_atoms, 3), dtype=np.float64)
+                for index, fields in _read_data_rows(file, section, n_atoms, (5, 8)):
+                    atom_type = int(fields[1])
+                    if not 1 <= atom_type <= n_atom_types:
+                        raise ValueError(
+                            f"Invalid LAMMPS atom type {atom_type} in Atoms section; "
+                            f"expected 1 to {n_atom_types}."
+                        )
+                    atom_ids.append(int(fields[0]))
+                    atom_types.append(atom_type)
+                    positions[index] = fields[2:5]
+            else:
+                velocity_ids = np.empty(n_atoms, dtype=np.int64)
+                velocities = np.empty((n_atoms, 3), dtype=np.float64)
+                for index, fields in _read_data_rows(file, section, n_atoms, (4,)):
+                    velocity_ids[index] = int(fields[0])
+                    velocities[index] = fields[1:4]
 
-            positions[atom_index] = [
-                float(fields[2]),
-                float(fields[3]),
-                float(fields[4]),
-            ]
-
-        ids = np.asarray(atom_ids, dtype=np.int64)
-        order = _atom_id_order(ids, "Atoms section")
-
-        section = ""
-        for line in file:
-            section = line.partition("#")[0].strip()
-            if section:
-                break
-        if section.lower() == "velocities":
-            file.readline()  # LAMMPS skips the line following the section header.
-            velocity_ids = np.empty(n_atoms, dtype=np.int64)
-            velocities = np.empty((n_atoms, 3), dtype=np.float64)
-            for index in range(n_atoms):
-                fields = file.readline().partition("#")[0].split()
-                if len(fields) != 4:
-                    raise ValueError(f"Invalid Velocities row {index + 1}")
-                velocity_ids[index] = int(fields[0])
-                velocities[index] = fields[1:4]
-
-            velocity_order = _atom_id_order(velocity_ids, "Velocities section")
-            if not np.array_equal(velocity_ids[velocity_order], ids[order]):
-                raise ValueError("Atom IDs in Velocities must match the Atoms section")
-            velocities = velocities[velocity_order]
+    if "Atoms" not in seen_sections:
+        raise ValueError("Missing Atoms section in LAMMPS data file")
+    ids = np.asarray(atom_ids, dtype=np.int64)
+    order = _atom_id_order(ids, "Atoms section")
+    if velocities is not None:
+        velocity_order = _atom_id_order(velocity_ids, "Velocities section")
+        if not np.array_equal(velocity_ids[velocity_order], ids[order]):
+            raise ValueError("Atom IDs in Velocities must match the Atoms section")
+        velocities = velocities[velocity_order]
 
     if units is None:
         title = header.lower()
@@ -292,7 +317,7 @@ def parse_lammps_data(
                 "LAMMPS data file does not contain a Masses section. "
                 "Please provide symbols in LAMMPS atom-type order."
             )
-
+        logger.warning("No masses found in data file, using symbols.")
         masses = np.asarray(
             [mass_from_symbol(symbol) for symbol in symbols_ordered],
             dtype=np.float64,

@@ -26,6 +26,78 @@ Atoms # atomic
 """
 
 
+def test_data_reads_named_headers_and_sections_with_comments(tmp_path):
+    path = tmp_path / "layout.data"
+    path.write_text("""LAMMPS data file (units real)
+# Header entries may be reordered and comments ignored.
+0 bonds
+2 atom types # two chemical species
+
+-3 7 zlo zhi
+0 angles
+2 atoms
+-1 9 xlo xhi
+1.5 -2 0.5 xy xz yz # restricted triclinic
+-2 8 ylo yhi
+
+Pair Coeffs # not imported by the atomic reader
+
+1 1.0 1.0
+2 1.0 1.0
+Atoms # atomic
+
+9 2 4 5 6 0 0 0 # optional image flags
+3 1 1 2 3
+
+Velocities # Cartesian
+ignored separator line
+9 4 5 6
+3 1 2 3
+Masses # amu
+
+2 15.999
+1 28.085
+""")
+    atoms = read(path, format="lammps-data", symbols=["Si", "O"])
+    assert atoms.symbols == ["Si", "O"]
+    np.testing.assert_array_equal(atoms.cell, [[10, 0, 0], [1.5, 10, 0], [-2, 0.5, 10]])
+    np.testing.assert_array_equal(atoms.positions, [[2, 4, 6], [5, 7, 9]])
+    np.testing.assert_array_equal(atoms.velocities, [[1, 2, 3], [4, 5, 6]])
+    np.testing.assert_array_equal(atoms.masses, [28.085, 15.999])
+
+
+def test_data_reads_masses_with_trailing_comment(tmp_path):
+    path = tmp_path / "mass_comment.data"
+    path.write_text(_DATA.replace("Masses\n", "Masses # amu\n"))
+    atoms = parse_lammps_data(path, units="real")
+    np.testing.assert_array_equal(atoms.masses, [28.085, 15.999])
+
+
+@pytest.mark.parametrize("data, message", [
+    (_DATA.replace("2 atoms\n", ""), "atoms"),
+    (_DATA.replace("0 10 ylo yhi\n", ""), "ylo yhi"),
+    (_DATA.replace("2 15.999\n", ""), "Masses row 2"),
+    (_DATA.replace("3 1 1 2 3\n", ""), "Atoms row 2"),
+    (_DATA + "\nMasses\n\n1 28.085\n2 15.999\n", "Duplicate.*Masses"),
+])
+def test_data_reports_malformed_header_or_section(tmp_path, data, message):
+    path = tmp_path / "malformed.data"
+    path.write_text(data)
+    with pytest.raises(ValueError, match=message):
+        parse_lammps_data(path, units="real")
+
+
+def test_data_preserves_order_and_velocity_association_for_64_bit_ids(tmp_path):
+    large_id = 2**40 + 1
+    path = tmp_path / "large_ids.data"
+    data = _DATA.replace("9 2 4 5 6", f"{large_id} 2 4 5 6")
+    path.write_text(data + f"\nVelocities\n\n{large_id} 4 5 6\n3 1 2 3\n")
+    atoms = parse_lammps_data(path, units="real", symbols=["Si", "O"])
+    assert atoms.symbols == ["Si", "O"]
+    np.testing.assert_array_equal(atoms.positions, [[1, 2, 3], [4, 5, 6]])
+    np.testing.assert_array_equal(atoms.velocities, [[1, 2, 3], [4, 5, 6]])
+
+
 @pytest.mark.parametrize("separator", ["", "\n", "\n\n# Velocities by atom ID\n"])
 def test_data_matches_velocities_by_id(tmp_path, separator):
     path = tmp_path / "atoms.data"
