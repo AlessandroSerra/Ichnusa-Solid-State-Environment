@@ -95,22 +95,19 @@ import error.
 
 ### Position dtype and layout
 
-[`Atoms.positions`](../src/isse/core/structures.py) is annotated as
-`NDArray[np.float64]`. The current constructor validates its shape, and dtype
-normalization is a proposed change. To make `float64` a construction-time
-guarantee, normalize `positions` in `Atoms.__post_init__` with
-`np.asarray(self.positions, dtype=np.float64)`. This reuses a plain NumPy array
-already in the requested dtype and converts other compatible inputs.
-The guarantee would apply at construction. Both geometry entry points require
-`float64` for positions and cell and raise `TypeError` for other dtypes.
-Direct callers supply arrays that satisfy this contract.
+The [`Atoms`](../src/isse/core/structures.py) constructor normalizes positions,
+cell, and other physical arrays to `float64`. It reuses plain NumPy arrays
+already in that dtype without imposing a memory layout. Converting a
+lower-precision input does not recover lost precision. This is a
+construction-time guarantee only. Direct callers of the MIC batch functions
+still need to supply `float64` arrays.
 
 Dtype, memory layout, and alignment are separate properties. For example, a
 strided view can still have shape `(N, 3)` and dtype `float64`. The batch
 dispatch uses `np.require(positions, requirements=("C", "A"))` once per call to
 obtain C-contiguous, aligned positions. It only needs to copy when the input
-does not satisfy those requirements. A construction-time dtype guarantee in
-`Atoms` would leave this layout requirement in place.
+does not satisfy those requirements; dtype normalization by `Atoms` does not
+remove that layout requirement.
 
 ## Local benchmark
 

@@ -18,26 +18,38 @@ class Atoms:
 
     Parameters
     ----------
-    pbc: list[bool]
-        Simulation periodic boundary conditions.
+    pbc : list, tuple, numpy.ndarray, or None, optional
+        Periodic boundary conditions in cell-vector order. If supplied, this
+        must be a one-dimensional sequence of exactly three Python or NumPy
+        booleans. It is stored as a list of Python booleans. The default
+        ``None`` leaves periodicity unspecified.
     symbols : list[str]
         Chemical symbols of the atoms.
-    cell : NDArray[np.float64]
+    cell : array_like
         Simulation cell with shape ``(3, 3)``.
-    positions : NDArray[np.float64]
+    positions : array_like
         Atomic positions with shape ``(n_atoms, 3)``.
-    unwrapped_positions : NDArray[np.float64] or None, optional
+    unwrapped_positions : array_like or None, optional
         Atomic unwrapped positions with shape ``(n_atoms, 3)``.
-    velocities : NDArray[np.float64] or None, optional
+    velocities : array_like or None, optional
         Atomic velocities with shape ``(n_atoms, 3)``.
-    masses : NDArray[np.float64] or None, optional
+    masses : array_like or None, optional
         Atomic masses with shape ``(n_atoms,)``.
-    forces : NDArray[np.float64] or None, optional
+    forces : array_like or None, optional
         Atomic forces with shape ``(n_atoms, 3)``.
     arrays : dict[str, np.ndarray], optional
         Additional per-atom arrays.
     info : dict[str, str], optional
         Additional metadata.
+
+    Notes
+    -----
+    At construction, the six physical array fields accept inputs with a
+    signed integer, unsigned integer, or floating-point dtype and are stored
+    as NumPy ``float64`` arrays. An ndarray already in that dtype can be
+    reused without copying, even if it is not contiguous or aligned. A dtype
+    conversion creates a copy and does not recover precision lost in the
+    input. Assigning a field later does not repeat construction validation.
 
     Examples
     --------
@@ -75,8 +87,19 @@ class Atoms:
     info: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        """Validate array shapes."""
+        """Normalize physical arrays and validate shapes and periodic flags."""
         n_atoms = len(self.symbols)
+
+        for name in (
+            "cell", "positions", "unwrapped_positions", "velocities", "masses", "forces",
+        ):
+            value = getattr(self, name)
+            if value is None and name not in ("cell", "positions"):
+                continue
+            array = np.asarray(value)
+            if array.dtype.kind not in "iuf":
+                raise TypeError(f"{name} must have a real numeric dtype, got {array.dtype}")
+            setattr(self, name, array.astype(np.float64, copy=False))
 
         if self.cell.shape != (3, 3):
             raise ValueError("cell must have shape (3, 3)")
@@ -98,6 +121,16 @@ class Atoms:
 
         if self.forces is not None and self.forces.shape != (n_atoms, 3):
             raise ValueError("forces must have shape (n_atoms, 3)")
+
+        pbc = self.pbc
+        if pbc is not None:
+            if not isinstance(pbc, (list, tuple, np.ndarray)):
+                raise TypeError("pbc must be a list, tuple, or NumPy array of booleans")
+            if (isinstance(pbc, np.ndarray) and pbc.ndim != 1) or len(pbc) != 3:
+                raise ValueError("pbc must be one-dimensional with exactly three flags")
+            if not all(isinstance(flag, (bool, np.bool_)) for flag in pbc):
+                raise TypeError("pbc flags must be booleans")
+            self.pbc = [bool(flag) for flag in pbc]
 
     @property
     def has_unwrapped_positions(self) -> bool:
@@ -392,8 +425,9 @@ class Trajectory(Sequence[Atoms]):
         Parameters
         ----------
         n_threads : int, default=1
-            Number of threads used for frame parsing. Parallel reading
-            requires a compatible batch reader.
+            Maximum number of threads requested for frame parsing. Parallel
+            reading requires a compatible batch reader, which may use fewer
+            threads according to its own limits.
 
         Returns
         -------
