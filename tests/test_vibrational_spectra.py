@@ -163,6 +163,81 @@ class SpectralTests(unittest.TestCase):
             assert_array_equal(time, [0., 0.5])
             assert_allclose(vacf, [1., 0.8])
 
+    def test_vdos_accepts_in_memory_frames(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "trajectory"
+            path.touch()
+            frames = [
+                Atoms(
+                    symbols=["Si"], positions=np.zeros((1, 3)), cell=np.eye(3),
+                    velocities=np.array([[float(i), 0., 0.]]),
+                )
+                for i in (1, 2, 3)
+            ]
+            trajectory = Trajectory(path, range(3), lambda path, offset: frames[offset])
+            expected = calculate_vdos([1., 6 / 7, 9 / 14], 1.)
+            for data in (trajectory, frames, tuple(frames)):
+                with self.subTest(input_type=type(data).__name__):
+                    frequency, spectrum = vibrational_density_of_states(
+                        data, 1., remove_com=False,
+                    )
+                    assert_array_equal(frequency, expected[0])
+                    assert_allclose(spectrum, expected[1])
+            with self.assertRaisesRegex(ValueError, "vacf must contain at least three points"):
+                vibrational_density_of_states(tuple(frames[:2]), 1., remove_com=False)
+
+    def test_vdos_validates_time_vacf_tuple_shape_but_ignores_time_values(self):
+        corr = [1., 0.5, 0.]
+        expected = calculate_vdos(corr, 1.)
+        frequency, spectrum = vibrational_density_of_states(([np.nan, 2., 1.], corr), 1.)
+        assert_array_equal(frequency, expected[0])
+        assert_array_equal(spectrum, expected[1])
+        for time, vacf in ((1., corr), ([0., 1.], corr), ([[0., 1., 2.]], corr),
+                           ([0., 1., 2.], [corr]), ([0., 1., 2.], 0.5)):
+            with self.subTest(time=time, vacf=vacf):
+                with self.assertRaisesRegex(ValueError, "time, vacf.*one-dimensional.*same length"):
+                    vibrational_density_of_states((time, vacf), 1.)
+        with self.assertRaisesRegex(ValueError, "vacf must contain at least three points"):
+            vibrational_density_of_states((1., 0.5), 1.)
+
+    def test_vacf_reads_trajectory_in_batches(self):
+        expected = [1., 10 / 11, 26 / 33, 7 / 11, 5 / 11]
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "trajectory"
+            path.touch()
+            for size, batches in ((1, [(0,), (1,), (2,), (3,), (4,)]),
+                                  (2, [(0, 1), (2, 3), (4,)]),
+                                  (100, [(0, 1, 2, 3, 4)])):
+                for use_batch_reader in (True, False):
+                    with self.subTest(size=size, batch_reader=use_batch_reader):
+                        single_calls = []
+                        batch_calls = []
+
+                        def make_frame(offset):
+                            return Atoms(
+                                symbols=["Si"], positions=np.zeros((1, 3)), cell=np.eye(3),
+                                velocities=np.array([[float(offset + 1), 0., 0.]]),
+                            )
+
+                        def read_frame(path, offset):
+                            single_calls.append(offset)
+                            return make_frame(offset)
+
+                        def read_frames(path, offsets, n_threads):
+                            batch_calls.append(tuple(offsets))
+                            return [make_frame(offset) for offset in offsets]
+
+                        trajectory = Trajectory(
+                            path, range(5), read_frame,
+                            batch_reader=read_frames if use_batch_reader else None,
+                        )
+                        actual = velocity_autocorrelation(
+                            trajectory, remove_com=False, batch_size=size,
+                        )
+                        assert_allclose(actual, expected)
+                        self.assertEqual(batch_calls, batches if use_batch_reader else [])
+                        self.assertEqual(single_calls, [] if use_batch_reader else list(range(5)))
+
     def test_vacf_rejects_non_finite_velocities(self):
         with TemporaryDirectory() as directory, np.errstate(invalid="raise"):
             for value in (np.nan, np.inf, -np.inf):

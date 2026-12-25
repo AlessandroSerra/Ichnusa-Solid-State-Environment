@@ -1,8 +1,10 @@
 # Vibrational spectra and Filon frequency grids
 
-`isse.analysis.vibrational_spectra.vibrational_density_of_states` accepts a trajectory, a VACF
-array, or a `(time, vacf)` tuple. Pass a finite, positive sampling interval
-explicitly as `time_step` in **fs** (a tuple's time axis is ignored).
+`isse.analysis.vibrational_spectra.vibrational_density_of_states` accepts a
+lazy trajectory, a non-empty sequence of in-memory `Atoms` frames, a VACF
+array, or a `(time, vacf)` tuple. Both tuple entries must be one-dimensional
+and have the same length. The time values are ignored: pass a finite,
+positive sampling interval explicitly as `time_step` in **fs**.
 Non-finite VACF samples and trajectory velocities raise `ValueError`.
 `velocity_autocorrelation` also requires a finite, positive `time_step` when
 provided; omit it to return the VACF without a time axis. Internally the
@@ -11,6 +13,12 @@ transform uses ps; returned frequencies are in **cm⁻¹**.
 For a VACF computed from a trajectory, center-of-mass removal requires finite,
 strictly positive masses for all atoms, before group selection. If only mass
 weighting is enabled, this requirement applies to the selected atoms.
+
+For a lazy `Trajectory`, `batch_size` sets the maximum number of frames
+materialized in a single read. It has no effect on in-memory frame sequences.
+Each slice uses `Trajectory.read_frames()` with one thread,
+including the native batch reader when available. It does not bound the
+memory of the full velocity time series used by the VACF FFT.
 
 ```python
 from isse.analysis.vibrational_spectra import vibrational_density_of_states

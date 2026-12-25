@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from itertools import chain
 
 import numpy as np
 from numpy.typing import NDArray
@@ -11,9 +12,12 @@ from ..core.structures import Atoms, Trajectory
 
 TWO_PI = 2.0 * np.pi
 
+_VacfVector = Sequence[float] | NDArray[np.floating]
+_VdosInput = Trajectory | Sequence[Atoms] | _VacfVector | tuple[_VacfVector, _VacfVector]
+
 
 def velocity_autocorrelation(
-    trajectory: Trajectory,
+    trajectory: Trajectory | Sequence[Atoms],
     *,
     atom_groups: Sequence[int] | NDArray[np.int32] | None = None,
     group: int | None = None,
@@ -29,9 +33,9 @@ def velocity_autocorrelation(
     Parameters
     ----------
     trajectory
-        Lazy :class:`~isse.structures.Trajectory` with at least two frames.
-        Each frame must contain finite velocities. Frames are read one by one while
-        building the velocity array required by the FFT.
+        Lazy :class:`~isse.structures.Trajectory` or in-memory sequence of
+        ``Atoms`` with at least two frames. Each frame must contain finite
+        velocities.
     atom_groups
         Optional per-atom group labels with shape ``(n_atoms,)``. For example,
         ``[0, 1, 2, 0, 1]`` assigns atoms 0 and 3 to group 0, atoms 1 and 4 to
@@ -52,9 +56,10 @@ def velocity_autocorrelation(
         Optional finite, positive time step between frames, in fs. If provided,
         the function returns ``(time, vacf)``.
     batch_size
-        Number of lazy trajectory frames collected per batch before the FFT.
-        The VACF FFT still requires the selected velocity time series to be
-        materialized in memory.
+        Maximum number of frames materialized per call to
+        ``Trajectory.read_frames()``. Reading uses one thread. This option
+        has no effect on in-memory frame sequences. The FFT still requires
+        the velocity time series to be held in memory.
 
     Notes
     -----
@@ -71,12 +76,22 @@ def velocity_autocorrelation(
     if time_step is not None:
         _validate_time_step(time_step)
 
-    if len(trajectory) < 2:
+    n_frames = len(trajectory)
+    if n_frames < 2:
         raise ValueError("trajectory must contain at least two frames")
     if batch_size < 1:
         raise ValueError("batch_size must be positive")
 
-    first = trajectory[0]
+    if isinstance(trajectory, Trajectory):
+        batches = (
+            trajectory[start : start + batch_size].read_frames()
+            for start in range(0, n_frames, batch_size)
+        )
+        frames = chain.from_iterable(batches)
+    else:
+        # Preserve frame-by-frame access for existing indexable inputs.
+        frames = (trajectory[i] for i in range(n_frames))
+    first = next(frames)
     indices = _select_group_indices(
         atom_groups=atom_groups, group=group, n_atoms=len(first),
     )
@@ -87,7 +102,7 @@ def velocity_autocorrelation(
         mass_selection = indices
 
     velocities, masses = _collect_velocities_and_masses(
-        trajectory, first, batch_size=batch_size, mass_selection=mass_selection,
+        frames, first, n_frames=n_frames, mass_selection=mass_selection,
     )
 
     if remove_com:
@@ -111,10 +126,7 @@ def velocity_autocorrelation(
 
 
 def vibrational_density_of_states(
-    data: Trajectory
-    | Sequence[float]
-    | NDArray[np.floating]
-    | tuple[NDArray[np.float64], NDArray[np.float64]],
+    data: _VdosInput,
     time_step: float,
     *,
     atom_groups: Sequence[int] | NDArray[np.int32] | None = None,
@@ -134,16 +146,17 @@ def vibrational_density_of_states(
     Parameters
     ----------
     data
-        Either a lazy :class:`~isse.structures.Trajectory`, a finite VACF array, or the
-        ``(time, vacf)`` tuple returned by :func:`velocity_autocorrelation` when
-        called with ``time_step``. Any stored time axis is ignored; pass
-        ``time_step`` explicitly.
+        A lazy :class:`~isse.structures.Trajectory`, a non-empty sequence of
+        ``Atoms``, a finite VACF array, or a ``(time, vacf)`` tuple containing
+        two one-dimensional vectors of equal length. The time values in the
+        tuple are ignored; pass ``time_step`` explicitly.
     time_step
         Finite, positive time step between frames or VACF points, in fs.
-    atom_groups, group, max_correlation_len, mass_weighted, remove_com, batch_size
-        Options used only when ``data`` is a trajectory and the VACF must be
-        calculated first. The internally calculated VACF is always normalized
-        and averaged over the available time origins.
+    atom_groups, group, max_correlation_len, mass_weighted, remove_com
+        Options for calculating a VACF from trajectory frames. The internally
+        calculated VACF is normalized and averaged over available time origins.
+    batch_size
+        Read batch size for a lazy ``Trajectory``; no effect on in-memory frames.
     gaussian_filter_width
         Optional dimensionless Gaussian damping width. For ``method="fft"`` it
         is applied as a Gaussian window before the real FFT; for
@@ -365,10 +378,7 @@ def _vdos_filon(
 
 
 def _prepare_vdos_input(
-    data: Trajectory
-    | Sequence[float]
-    | NDArray[np.floating]
-    | tuple[NDArray[np.float64], NDArray[np.float64]],
+    data: _VdosInput,
     *,
     time_step: float,
     atom_groups: Sequence[int] | NDArray[np.int32] | None,
@@ -378,7 +388,10 @@ def _prepare_vdos_input(
     remove_com: bool,
     batch_size: int,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    if isinstance(data, Trajectory):
+    if isinstance(data, Trajectory) or (
+        isinstance(data, Sequence) and len(data) > 0
+        and all(isinstance(frame, Atoms) for frame in data)
+    ):
         vacf_results = velocity_autocorrelation(
             data,
             atom_groups=atom_groups,
@@ -401,12 +414,15 @@ def _prepare_vdos_input(
         or batch_size != 100
     )
     if has_vacf_options:
-        raise ValueError("VACF calculation options require trajectory input")
+        raise ValueError("VACF calculation options require trajectory frames as input")
 
     if isinstance(data, tuple) and len(data) == 2:
-        corr = np.asarray(data[1], dtype=np.float64).reshape(-1)
-    else:
-        corr = np.asarray(data, dtype=np.float64).reshape(-1)
+        time, vacf = (np.asarray(item) for item in data)
+        if time.ndim != 0 or vacf.ndim != 0:
+            if time.ndim != 1 or vacf.ndim != 1 or time.shape != vacf.shape:
+                raise ValueError("(time, vacf) must contain two one-dimensional vectors of the same length")
+            data = vacf
+    corr = np.asarray(data, dtype=np.float64).reshape(-1)
     if not np.isfinite(corr).all():
         raise ValueError("vacf must contain only finite values")
     times = _prepare_time_axis(time_step=time_step, n=corr.size)
@@ -414,14 +430,13 @@ def _prepare_vdos_input(
 
 
 def _collect_velocities_and_masses(
-    frames: Trajectory,
+    frames: Iterator[Atoms],
     first: Atoms,
     *,
-    batch_size: int,
+    n_frames: int,
     mass_selection: slice | NDArray[np.int32] | None,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     reference_symbols = list(first.symbols)
-    n_frames = len(frames)
     n_atoms = len(first)
 
     velocities = np.empty((n_frames, n_atoms, 3), dtype=np.float64)
@@ -435,31 +450,30 @@ def _collect_velocities_and_masses(
     if mass_selection is not None:
         _validate_vacf_masses(masses[mass_selection], iframe=0)
 
-    for start in range(0, n_frames, batch_size):
-        stop = min(start + batch_size, n_frames)
-        for iframe in range(start, stop):
-            atoms = first if iframe == 0 else frames[iframe]
-            if list(atoms.symbols) != reference_symbols:
-                raise ValueError(f"frame {iframe} has a different atom/symbol ordering")
-            if atoms.velocities is None:
-                raise ValueError(f"frame {iframe} does not contain velocities")
-            if atoms.velocities.shape != (n_atoms, 3):
-                raise ValueError(f"frame {iframe} velocities have invalid shape")
+    for iframe, (atoms, velocity_frame) in enumerate(
+        zip(chain((first,), frames), velocities, strict=True)
+    ):
+        if list(atoms.symbols) != reference_symbols:
+            raise ValueError(f"frame {iframe} has a different atom/symbol ordering")
+        if atoms.velocities is None:
+            raise ValueError(f"frame {iframe} does not contain velocities")
+        if atoms.velocities.shape != (n_atoms, 3):
+            raise ValueError(f"frame {iframe} velocities have invalid shape")
 
-            frame_masses = (
-                np.asarray(atoms.masses, dtype=np.float64)
-                if atoms.masses is not None
-                else np.asarray(masses_from_symbols(atoms.symbols), dtype=np.float64)
-            )
-            if frame_masses.shape != (n_atoms,):
-                raise ValueError(f"frame {iframe} masses have invalid shape")
-            if not np.allclose(frame_masses, masses, rtol=0.0, atol=0.0):
-                if mass_selection is not None:
-                    _validate_vacf_masses(frame_masses[mass_selection], iframe=iframe)
-                raise ValueError("frame-dependent masses are not supported")
-            velocities[iframe] = atoms.velocities
-            if not np.isfinite(velocities[iframe]).all():
-                raise ValueError(f"frame {iframe} contains non-finite velocities")
+        frame_masses = (
+            np.asarray(atoms.masses, dtype=np.float64)
+            if atoms.masses is not None
+            else np.asarray(masses_from_symbols(atoms.symbols), dtype=np.float64)
+        )
+        if frame_masses.shape != (n_atoms,):
+            raise ValueError(f"frame {iframe} masses have invalid shape")
+        if not np.allclose(frame_masses, masses, rtol=0.0, atol=0.0):
+            if mass_selection is not None:
+                _validate_vacf_masses(frame_masses[mass_selection], iframe=iframe)
+            raise ValueError("frame-dependent masses are not supported")
+        velocity_frame[:] = atoms.velocities
+        if not np.isfinite(velocity_frame).all():
+            raise ValueError(f"frame {iframe} contains non-finite velocities")
 
     return velocities, masses
 
