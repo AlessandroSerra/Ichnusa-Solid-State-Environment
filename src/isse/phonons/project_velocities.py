@@ -3,24 +3,25 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from functools import partial
 
 import numpy as np
 from numpy.typing import NDArray
 
-from .mode_projection import _iter_validated_frames, _project_vectors
+from .mode_projection import _project_vectors
 from .phonon_modes import PhononModes
 from ..core.structures import Atoms, Trajectory
 
 
 def _iter_velocity_batches(
-    trajectory: Trajectory,
+    frames: Iterator[Atoms],
     reference_atoms: Atoms,
     batch_size: int,
 ) -> Iterator[NDArray[np.float64]]:
     """Yield finite float64 velocity batches, shape (batch_frames, natoms, 3)."""
     natoms = len(reference_atoms)
     batch: list[NDArray[np.float64]] = []
-    for iframe, atoms in enumerate(_iter_validated_frames(trajectory, reference_atoms)):
+    for iframe, atoms in enumerate(frames):
         velocities = atoms.velocities
         if velocities is None:
             raise ValueError(f"Trajectory frame {iframe} does not contain velocities.")
@@ -114,8 +115,8 @@ def project_velocities(
         batch_size,
         parseval_tolerance,
         return_complex=return_complex,
-        vector_batches=_iter_velocity_batches(
-            trajectory,
+        vector_batches=partial(
+            _iter_velocity_batches,
             reference_atoms=reference_atoms,
             batch_size=batch_size,
         ),

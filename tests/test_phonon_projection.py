@@ -9,7 +9,7 @@ from unittest.mock import Mock
 import numpy as np
 
 from isse import PhononModes, calculate_temperature, project_velocities
-from isse.constants import BOHR_TO_ANGSTROM
+from isse.constants import AMU_A2_FS2_TO_EV, BOHR_TO_ANGSTROM, KB_EV_K
 from isse.io.read_alamode import read_alamode_evec
 from isse.structures import Atoms, Trajectory
 
@@ -247,11 +247,77 @@ class ProjectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "already occupied periodic site"):
             self.project()
 
+    def test_periodic_sites_are_classified_with_integer_translations(self):
+        gamma = PhononModes(self.primitive, self.q[:1], np.ones((1, 3)), self.e[:1])
+        # The four x translations still have residues 0, 1, 2, 3 modulo 4.
+        # Subtracting the first two in scaled float64 coordinates loses 1/4.
+        self.reference.positions[:2, 0] = [-2**52, 2**52 + 1]
+        result = project_velocities(
+            self.frames, self.reference, gamma, parseval_tolerance=None, return_complex=True,
+        )
+        np.testing.assert_allclose(result[4][:, 0], -1j * self.velocities.sum(axis=1))
+
+        self.reference.positions[1, 0] = self.reference.positions[0, 0] + 4
+        with self.assertRaisesRegex(ValueError, "already occupied periodic site"):
+            project_velocities(self.frames, self.reference, gamma, parseval_tolerance=None)
+
+    def test_reference_volume_check_still_uses_unrounded_transform(self):
+        self.reference.cell[0, 0] += 9e-7
+        self.reference.cell[1, 1] += 9e-7
+        with self.assertRaisesRegex(ValueError, "Reference cell volume"):
+            self.project(parseval_tolerance=None)
+
     def test_noncommensurate_and_duplicate_q(self):
         for q in (self.q + [0.01, 0, 0], np.zeros_like(self.q)):
             modes = PhononModes(self.primitive, q, np.ones((4, 3)), self.e)
             with self.assertRaises(ValueError):
                 project_velocities(self.frames, self.reference, modes)
+
+    def test_selected_q_temperatures_accept_sequences_and_preserve_order(self):
+        frame = self.frames[0]
+        frame.velocities[:] = 0.
+        frame.velocities[:, 0] = [1., 2., 0., 0.]
+        # sqrt(mass / ncells) is one, so the four squared DFT amplitudes
+        # along x are [9, 5, 1, 5].
+        expected = np.zeros((1, 4, 3))
+        expected[0, :, 0] = np.array([1., 9., 5., 1.]) * AMU_A2_FS2_TO_EV / KB_EV_K
+        for selection in ([2, 0, -1, 2], (2, 0, -1, 2), np.array([2, 0, -1, 2])):
+            with self.subTest(selection=selection):
+                result = calculate_temperature(
+                    [frame], self.reference, self.modes, selected_iqs=selection,
+                    parseval_tolerance=None,
+                )
+                np.testing.assert_allclose(result["selected_mode_temperatures"], expected)
+        selection_key = "selected_mode_temperatures"
+        for selection in ([], np.array([], dtype=np.int32), None):
+            with self.subTest(selection=selection):
+                result = calculate_temperature(
+                    [frame], self.reference, self.modes, selected_iqs=selection,
+                    parseval_tolerance=None,
+                )
+                if selection is None:
+                    self.assertNotIn(selection_key, result)
+                else:
+                    self.assertEqual(result[selection_key].shape, (1, 0, 3))
+
+    def test_selected_q_temperatures_reject_invalid_indices(self):
+        for selection, error, message in (
+            ([[0]], ValueError, "one-dimensional"),
+            (np.array([[0]], dtype=int), ValueError, "one-dimensional"),
+            ([0.0], TypeError, "integer"),
+            ([True, 1], TypeError, "integer"),
+            (np.array([True, False, True, False]), TypeError, "integer"),
+            ([4], IndexError, "out of bounds"),
+            ([-5], IndexError, "out of bounds"),
+            ([2**100], IndexError, "out of bounds"),
+            (np.array([2**64 - 1], dtype=np.uint64), IndexError, "out of bounds"),
+        ):
+            with self.subTest(selection=selection):
+                with self.assertRaisesRegex(error, message):
+                    calculate_temperature(
+                        self.frames, self.reference, self.modes, selected_iqs=selection,
+                        parseval_tolerance=None,
+                    )
 
     def test_mass_fallback_zero_and_empty(self):
         self.reference.masses = None

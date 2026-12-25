@@ -45,8 +45,9 @@ qdot[q, mode] = sum_li sqrt(m_i) e[q, mode, i]* . v_li
 The star is complex conjugation. No extra basis-position phase is inserted.
 The explicit-data path maps reference atoms to this supplied primitive,
 checks species, masses, integer supercell geometry, site populations and
-absence of duplicate sites modulo supercell translations. Trajectory atoms
-must remain in reference order, with velocities in Å/fs. The reference must
+absence of duplicate sites using exact integer translation classes modulo
+supercell translations. Trajectory atoms must remain in reference order,
+with velocities in Å/fs. The reference must
 be the equilibrium structure, not a thermally distorted MD frame.
 
 Both projection workflows validate **every frame** before batching: its species
@@ -54,7 +55,8 @@ sequence must match the reference, and its finite simulation cell must agree
 within 1e-8 Å absolute tolerance (no relative tolerance). Variable-cell
 trajectories must be transformed explicitly before either projection.
 Projection masses come from the reference or, if absent there, from the first
-frame. Later frame mass metadata is optional, but every supplied mass array
+frame. Each trajectory frame is read once, including when the first frame
+supplies the masses. Later frame mass metadata is optional, but every supplied mass array
 must be finite, positive, correctly shaped and agree with projection masses
 within absolute and relative tolerances of 1e-6. You do not need masses in both
 the reference and every frame.
@@ -199,6 +201,12 @@ are unavailable: all supplied modes are retained in `mean_mode_temperature`,
 with a warning if Gamma is present. This avoids silently removing optical
 modes. That partial-set mean is a kinetic-equivalent average of the selected
 modes, not an acoustic-filtered or reconstructed system temperature.
+
+Pass `selected_iqs` as a one-dimensional sequence or array of integer
+q-point indices to return instantaneous modal temperatures for that selection.
+Negative indices count from the end; order and repetitions are retained.
+An empty selection returns a zero-length q-point axis, while `None` omits the
+instantaneous selection from the result.
 
 The logged temperature diagnostic uses $3N-3$ degrees of freedom for $N$
 atoms. It represents an internal kinetic temperature only if the summed

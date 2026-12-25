@@ -2,6 +2,8 @@
 
 import unittest
 from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import numpy as np
@@ -14,7 +16,7 @@ from isse import (
 )
 from isse.constants import AMU_A2_FS2_TO_EV, KB_EV_K
 from isse.phonons.mode_projection import _compute_parseval_errors
-from isse.structures import Atoms
+from isse.structures import Atoms, Trajectory
 
 
 class ProjectionValidationTests(unittest.TestCase):
@@ -113,6 +115,32 @@ class ProjectionValidationTests(unittest.TestCase):
                 frames[1].masses = np.array([1.0, 5.0])
                 with self.assertRaisesRegex(ValueError, "frame 1 masses"):
                     workflow(frames, reference, self.modes)
+
+    def test_lazy_mass_fallback_reads_each_frame_once(self):
+        reference = deepcopy(self.reference)
+        reference.masses = None
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "trajectory"
+            path.touch()
+            for workflow, expected in (
+                (project_velocities, [322., 1288.]),
+                (project_displacements, [0.0015, 0.006]),
+            ):
+                for batch_size in (1, 2):
+                    with self.subTest(workflow=workflow.__name__, batch_size=batch_size):
+                        reads = []
+
+                        def read_frame(path, offset):
+                            reads.append(offset)
+                            return self.frames[offset]
+
+                        trajectory = Trajectory(path, range(len(self.frames)), read_frame)
+                        _, _, norms, parseval_errors = workflow(
+                            trajectory, reference, self.modes, batch_size=batch_size,
+                        )
+                        self.assertEqual(reads, [0, 1])
+                        np.testing.assert_allclose(norms, expected)
+                        np.testing.assert_allclose(parseval_errors, 0., atol=1e-14)
 
     def test_partial_gamma_temperatures_retain_all_selected_modes(self):
         # Deliberately reordered, purely selected modes with no acoustic IDs.

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from logging import getLogger
+from operator import index
 
 import numpy as np
 from numpy.typing import NDArray
@@ -17,7 +19,7 @@ def calculate_temperature(
     trajectory: Trajectory,
     reference_atoms: Atoms,
     modes: PhononModes,
-    selected_iqs: NDArray[np.int32] | None = None,
+    selected_iqs: Sequence[int] | NDArray[np.integer] | None = None,
     batch_size: int = 100,
     parseval_tolerance: float | None = 1e-6,
 ) -> dict[str, NDArray[np.float64] | float]:
@@ -38,9 +40,11 @@ def calculate_temperature(
         Phonon data with the primitive in its original atom order. Partial
         projections require parseval_tolerance=None; their temperatures are
         kinetic-equivalent quantities, not a reconstructed system temperature.
-    selected_iqs : numpy.ndarray, optional
-        Indices of q-points for which the instantaneous modal temperature
-        time series is also returned. The default is ``None`` (skipped).
+    selected_iqs : sequence of int or numpy.ndarray, optional
+        One-dimensional integer indices of q-points whose instantaneous modal
+        temperatures are also returned. Negative indices count from the end;
+        order and repetitions are preserved. An empty selection returns an
+        empty q-point axis. The default is ``None`` (skipped).
     batch_size : int, optional
         Maximum number of trajectory frames processed in each batch.
         The default is ``100``.
@@ -71,6 +75,10 @@ def calculate_temperature(
         because there are no thermal degrees of freedom after excluding
         translations. Modal temperatures are still returned.
     """
+    selection = None
+    if selected_iqs is not None and isinstance(modes, PhononModes):
+        selection = _normalize_selected_iqs(selected_iqs, len(modes.qpoints))
+
     qpoints, qdot2, atomic_norms, parseval_errors = project_velocities(
         trajectory,
         reference_atoms,
@@ -134,16 +142,10 @@ def calculate_temperature(
         "mean_mode_temperature": mean_mode_temperature,
     }
 
-    if selected_iqs is not None:
-        nframes, _, nmodes = qdot2.shape
-        if selected_iqs.size == 0:
-            results["selected_mode_temperatures"] = np.empty(
-                (nframes, 0, nmodes), dtype=np.float64
-            )
-        else:
-            results["selected_mode_temperatures"] = (
-                qdot2[:, selected_iqs, :] * AMU_A2_FS2_TO_EV / KB_EV_K
-            )
+    if selection is not None:
+        results["selected_mode_temperatures"] = (
+            qdot2[:, selection, :] * AMU_A2_FS2_TO_EV / KB_EV_K
+        )
 
     label = (
         "Reconstructed temperature"
@@ -162,3 +164,28 @@ def calculate_temperature(
         f"{mean_mode_temperature:.2f} K, max Parseval error: {max_error:.3e})"
     )
     return results
+
+
+def _normalize_selected_iqs(
+    selected_iqs: Sequence[int] | NDArray[np.integer], nq: int,
+) -> NDArray[np.intp]:
+    is_array = isinstance(selected_iqs, np.ndarray)
+    # Preserve the individual types in Python sequences (e.g. [True, 1]).
+    values = selected_iqs if is_array else np.asarray(selected_iqs, dtype=object)
+    if values.ndim != 1:
+        raise ValueError("selected_iqs must be one-dimensional")
+    if is_array and values.dtype.kind not in ("i", "u"):
+        raise TypeError("selected_iqs must contain integer indices, not booleans or floats")
+
+    indices = []
+    for value in values:
+        if isinstance(value, (bool, np.bool_)):
+            raise TypeError("selected_iqs must contain integer indices, not booleans or floats")
+        try:
+            iq = index(value)
+        except TypeError as exc:
+            raise TypeError("selected_iqs must contain integer indices") from exc
+        if not -nq <= iq < nq:
+            raise IndexError(f"selected_iqs index {iq} is out of bounds for {nq} q-points")
+        indices.append(iq)
+    return np.asarray(indices, dtype=np.intp)

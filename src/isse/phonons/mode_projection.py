@@ -7,7 +7,8 @@ This module is intentionally not re-exported from ``isse.helpers``.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from itertools import chain
 from logging import getLogger
 
 import numpy as np
@@ -23,8 +24,9 @@ logger = getLogger(__name__)
 
 
 def _iter_validated_frames(
-    trajectory: Trajectory,
+    frames: Iterator[Atoms],
     reference_atoms: Atoms,
+    projection_masses: NDArray[np.float64],
 ) -> Iterator[Atoms]:
     """Validate common frame metadata before either workflow reads vectors.
 
@@ -33,9 +35,8 @@ def _iter_validated_frames(
     optional, but when supplied must agree with the projection masses (from
     the reference, or the first frame when reference masses are absent).
     """
-    projection_masses = reference_atoms.masses
     reference_cell = np.asarray(reference_atoms.cell, dtype=np.float64)
-    for iframe, atoms in enumerate(trajectory):
+    for iframe, atoms in enumerate(frames):
         if not np.array_equal(atoms.symbols, reference_atoms.symbols):
             raise ValueError(
                 f"Trajectory frame {iframe} symbols must match reference atom order"
@@ -49,8 +50,6 @@ def _iter_validated_frames(
             raise ValueError(
                 f"Trajectory frame {iframe} cell differs from the fixed reference cell"
             )
-        if iframe == 0 and projection_masses is None:
-            projection_masses = atoms.masses
         if atoms.masses is not None:
             frame_masses = np.asarray(atoms.masses, dtype=np.float64)
             if (
@@ -193,17 +192,15 @@ def _project_vectors(
     batch_size: int = 100,
     parseval_tolerance: float | None = 1e-6,
     *,
-    vector_batches: Iterator[NDArray[np.float64]],
+    vector_batches: Callable[[Iterator[Atoms]], Iterator[NDArray[np.float64]]],
     return_complex: bool = False,
 ) -> tuple:
     """Map, prepare coefficients, and project caller-supplied vector batches.
 
-    The required iterator yields finite contiguous float64 arrays of shape
-    (batch_frames, natoms, 3) in reference order. Reading and validation of
-    physical vector data belong to the public workflow. The trajectory is
-    used only for length and, if needed, fallback masses from the first frame.
-    This engine never reads trajectory velocities, positions, or image fields;
-    reference positions are used only for the common atomic mapping.
+    The caller turns a validated frame iterator into finite contiguous float64
+    vector batches of shape (batch_frames, natoms, 3) in reference order.
+    The engine reads each frame once and validates shared frame metadata but
+    does not read frame velocities, positions, or image fields.
     """
     if not isinstance(modes, PhononModes):
         raise TypeError("modes must be PhononModes")
@@ -225,16 +222,20 @@ def _project_vectors(
             "Reference cell must be finite and nonsingular with shape (3, 3)"
         )
 
-    if reference_atoms.masses is not None:
-        masses = reference_atoms.masses
-    elif trajectory[0].masses is not None:
-        masses = trajectory[0].masses
+    frames = iter(trajectory)
+    masses = reference_atoms.masses
+    if masses is None:
+        first_frame = next(frames, None)
+        if first_frame is None:
+            raise ValueError("No trajectory frames were read")
+        masses = first_frame.masses
+        if masses is None:
+            raise ValueError(
+                "The Trajectory or the reference Atoms object must contain atomic masses."
+            )
+        frames = chain((first_frame,), frames)
         logger.warning(
             "No masses found in reference atoms. Using masses from trajectory."
-        )
-    else:
-        raise ValueError(
-            "The Trajectory or the reference Atoms object must contain atomic masses."
         )
     masses = np.asarray(masses, dtype=np.float64)
     if (
@@ -267,20 +268,9 @@ def _project_vectors(
         raise ValueError(
             "Reference cell volume is inconsistent with primitive populations"
         )
-    # Positions separated by a supercell translation must not be duplicated.
-    translations, sites = mapping_results
-    super_scaled = translations @ np.linalg.inv(transform)
-    for site in range(len(primitive)):
-        points = super_scaled[sites == site]
-        for i in range(len(points)):
-            delta = points[i + 1 :] - points[i]
-            if np.any(
-                np.all(np.isclose(delta, np.rint(delta), atol=1e-6, rtol=0), axis=1)
-            ):
-                raise ValueError(
-                    "Duplicate primitive site modulo the reference supercell"
-                )
-    basis_indices = mapping_results[1]
+    # The mapper has already rejected duplicate primitive sites using exact
+    # integer translation classes modulo the supercell.
+    translations, basis_indices = mapping_results
     expected_symbols = np.asarray(primitive.symbols)[basis_indices]
     if not np.array_equal(expected_symbols, reference_atoms.symbols):
         raise ValueError(
@@ -310,19 +300,19 @@ def _project_vectors(
             raise ValueError(
                 "q-points are not commensurate with the reference supercell"
             )
-    cell_indices, basis_indices = mapping_results
     logger.info(
         f"Successfully mapped atoms to primitive cell with {np.max(mapping_residuals):.2e} A max residual."
     )
     coefficients = _precompute_coefficients(
-        qpoints, eigenvectors, cell_indices, basis_indices, masses
+        qpoints, eigenvectors, translations, basis_indices, masses
     )
 
     complex_batches: list[NDArray[np.complex128]] = []
     squared_modulus_batches: list[NDArray[np.float64]] = []
     atomic_norm_batches: list[NDArray[np.float64]] = []
     parseval_error_batches: list[NDArray[np.float64]] = []
-    for ibatch, vectors in enumerate(vector_batches):
+    validated_frames = _iter_validated_frames(frames, reference_atoms, masses)
+    for ibatch, vectors in enumerate(vector_batches(validated_frames)):
         squared_moduli, atomic_norms, modal_values = _project_batch_numba(
             vectors,
             masses,

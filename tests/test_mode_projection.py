@@ -36,11 +36,15 @@ class ModeProjectionTests(unittest.TestCase):
         # The frame has neither velocities nor any displacement: only the
         # caller-supplied vector batch defines what is projected.
         vectors = np.array([[[1.0, 2.0, 3.0]]])
+        def vector_batches(frames):
+            for _ in frames:
+                yield vectors
+
         result = _project_vectors(
             [self.reference],
             self.reference,
             modes=self.modes,
-            vector_batches=iter([vectors]),
+            vector_batches=vector_batches,
             return_complex=True,
         )
         np.testing.assert_allclose(result[4][0, 0], [-2j, -4j, -6j])
