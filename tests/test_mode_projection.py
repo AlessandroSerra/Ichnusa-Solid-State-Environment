@@ -11,7 +11,7 @@ from isse import (
     project_displacements,
     project_velocities,
 )
-from isse.helpers.mode_projection import _project_batch_numba, _project_vectors
+from isse.phonons.mode_projection import _project_batch_numba, _project_vectors
 from isse.structures import Atoms
 
 
@@ -36,11 +36,15 @@ class ModeProjectionTests(unittest.TestCase):
         # The frame has neither velocities nor any displacement: only the
         # caller-supplied vector batch defines what is projected.
         vectors = np.array([[[1.0, 2.0, 3.0]]])
+        def vector_batches(frames):
+            for _ in frames:
+                yield vectors
+
         result = _project_vectors(
             [self.reference],
             self.reference,
             modes=self.modes,
-            vector_batches=iter([vectors]),
+            vector_batches=vector_batches,
             return_complex=True,
         )
         np.testing.assert_allclose(result[4][0, 0], [-2j, -4j, -6j])
@@ -57,7 +61,6 @@ class ModeProjectionTests(unittest.TestCase):
         self.assertIs(
             project_displacements.__globals__["_project_vectors"], _project_vectors
         )
-        self.assertEqual(_project_vectors.__module__, "isse.helpers.mode_projection")
 
     def test_no_backend_selection_or_fallback(self):
         for workflow in (

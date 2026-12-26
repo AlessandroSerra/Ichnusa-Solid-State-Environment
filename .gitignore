@@ -4,3 +4,13 @@ archive/
 /src/isse/TODO.md
 /.DS_Store
 trials/
+.venv-test-*/
+dist/
+build/
+/AGENTS.*
+/ISSE_CONTEXT.md
+/benchmarks/benchmark_parser
+/benchmarks/*.o
+/benchmarks/*.xyz
+/benchmarks/results/
+/cpp/third_party/eigen

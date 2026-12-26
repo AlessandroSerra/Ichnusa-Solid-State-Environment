@@ -45,8 +45,9 @@ qdot[q, mode] = sum_li sqrt(m_i) e[q, mode, i]* . v_li
 The star is complex conjugation. No extra basis-position phase is inserted.
 The explicit-data path maps reference atoms to this supplied primitive,
 checks species, masses, integer supercell geometry, site populations and
-absence of duplicate sites modulo supercell translations. Trajectory atoms
-must remain in reference order, with velocities in Å/fs. The reference must
+absence of duplicate sites using exact integer translation classes modulo
+supercell translations. Trajectory atoms must remain in reference order,
+with velocities in Å/fs. The reference must
 be the equilibrium structure, not a thermally distorted MD frame.
 
 Both projection workflows validate **every frame** before batching: its species
@@ -54,7 +55,8 @@ sequence must match the reference, and its finite simulation cell must agree
 within 1e-8 Å absolute tolerance (no relative tolerance). Variable-cell
 trajectories must be transformed explicitly before either projection.
 Projection masses come from the reference or, if absent there, from the first
-frame. Later frame mass metadata is optional, but every supplied mass array
+frame. Each trajectory frame is read once, including when the first frame
+supplies the masses. Later frame mass metadata is optional, but every supplied mass array
 must be finite, positive, correctly shaped and agree with projection masses
 within absolute and relative tolerances of 1e-6. You do not need masses in both
 the reference and every frame.
@@ -65,36 +67,27 @@ identity. The caller must preserve reference atom identities/order throughout
 the trajectory (for example by maintaining a stable atom-ID ordering). No
 reordering is inferred or performed.
 
-## Legacy `.evec` files
+## ALAMODE `.evec` files
 
-Existing positional and keyword calls and the default four outputs are unchanged:
-
-```python
-from isse import project_velocities
-
-q, qdot2, atomic_norms, errors = project_velocities(
-    trajectory, reference, "modes.evec", batch_size=100,
-)
-```
-
-The file-only path retains the historical spglib-derived primitive ordering.
-**Legacy text files contain no primitive basis positions or per-site species**;
-ISSE cannot prove that spglib's ordering matches the file. Parseval alone also
-cannot detect all ordering errors. Prefer explicit source-ordered data when
-that information is available:
+Load the file with `PhononModes.from_evec` before projecting. The file
+contains eigenvectors and the primitive lattice. Supply primitive positions,
+species, and masses in the order used to generate those eigenvectors.
+Parseval alone cannot detect all ordering errors.
 
 ```python
-from isse import PhononModes
+from isse import PhononModes, project_velocities
 from isse.io import parse_poscar
 
 primitive = parse_poscar("source_ordered_primitive.POSCAR")  # verified against ALAMODE
+primitive.masses = primitive_masses  # source-ordered masses in amu, including overrides
 modes = PhononModes.from_evec("modes.evec", primitive=primitive)
 q, qdot2, norms, errors = project_velocities(trajectory, reference, modes=modes)
 ```
 
 `from_evec` checks the lattice against the supplied primitive. Text eigenvalues
 are signed squared frequencies in Rydberg units: conversion is
-`sign(omega2) * sqrt(abs(omega2)) * 109737.3156816` cm⁻¹. Frequencies are metadata;
+`sign(omega2) * sqrt(abs(omega2)) * RY_TO_CM`, where `RY_TO_CM` is the
+CODATA 2022 Rydberg constant in cm⁻¹ (`109737.31568157`). Frequencies are metadata;
 they are not used to scale velocity projections. Truncated mode blocks now
 raise an error rather than leaving uninitialized eigenvectors.
 
@@ -103,7 +96,7 @@ raise an error rather than leaving uninitialized eigenvectors.
 ```python
 import anphon
 from isse import PhononModes, project_velocities
-from isse.io import parse_gpumd_dump, parse_poscar
+from isse.io import read_extxyz, parse_poscar
 
 ph = anphon.Phonon("harmonic.h5")
 primitive = parse_poscar("source_ordered_primitive.POSCAR")
@@ -117,7 +110,7 @@ modes = PhononModes.from_anphon(
     source_order_confirmed=True,
 )
 reference = parse_poscar("supercell.POSCAR")
-trajectory = parse_gpumd_dump("production.xyz")
+trajectory = read_extxyz("production.xyz")
 q, qdot2, norms, deficits, qdot = project_velocities(
     trajectory, reference, modes=modes,
     parseval_tolerance=None,  # Gamma is incomplete for a multi-cell supercell
@@ -199,16 +192,41 @@ Half the squared modal velocity, multiplied by `AMU_A2_FS2_TO_EV`, is a modal
 projection alone does not compute normal coordinates or potential energies.
 Displacement projection, described below, returns normal coordinates but does
 not compute energies automatically. `calculate_temperature` also
-accepts `modes=` with the same Parseval controls. It converts
-mean squared velocities to kinetic-equivalent temperatures; a partial basis
-must not be interpreted as a reconstructed system temperature. Its thermal
-average retains the legacy acoustic-first assumption **only for complete
-per-q mode lists** (`3*nprim` modes), excluding the first three entries at
-Gamma. For arbitrary partial mode lists, original acoustic-mode identities
-are unavailable: all supplied modes are retained in `mean_mode_temperature`,
-with a warning if Gamma is present. This avoids silently removing optical
-modes. That partial-set mean is a kinetic-equivalent average of the selected
-modes, not an acoustic-filtered or reconstructed system temperature.
+accepts `modes=` with the same Parseval controls. Individual modal temperatures
+use the original projected velocities, with no center-of-mass subtraction.
+
+For a complete supercell basis (all commensurate, mutually orthogonal
+q-points and all `3*nprim` modes per q-point), `mean_mode_temperature` is the
+internal kinetic temperature:
+
+$$
+\mathbf{v}_{\mathrm{CM}} = \frac{\sum_i m_i\mathbf{v}_i}{\sum_i m_i},
+\qquad
+T_{\mathrm{int}} = \frac{\mathrm{AMU\_A2\_FS2\_TO\_EV}}{(3N-3)\,k_B}
+\left\langle \sum_i m_i\lVert\mathbf{v}_i-\mathbf{v}_{\mathrm{CM}}\rVert^2
+\right\rangle_{\mathrm{frames}}.
+$$
+
+Here masses are in amu, velocities in Å/fs, and `KB_EV_K` is in eV/K.
+The center of mass is calculated per frame using the same masses as the
+projection. This removes rigid translation without assuming a mode order
+or identifying particular eigenvectors at Γ. Completeness is checked even
+with `parseval_tolerance=None`. For a partial basis,
+`mean_mode_temperature` instead averages all supplied modal temperatures;
+it is not a system temperature.
+
+Pass `selected_iqs` as a one-dimensional sequence or array of integer
+q-point indices to return instantaneous modal temperatures for that selection.
+Negative indices count from the end; order and repetitions are retained.
+An empty selection returns a zero-length q-point axis, while `None` omits the
+instantaneous selection from the result.
+
+The logged temperature diagnostic uses $3N-3$ degrees of freedom for $N$
+atoms. It represents an internal kinetic temperature only if the summed
+modal energy has no center-of-mass contribution. With a single atom there
+are no internal degrees of freedom, so the diagnostic is undefined. The
+modal kinetic-equivalent temperatures are still returned, but
+`mean_mode_temperature` is NaN because there are no internal degrees of freedom.
 
 The eigenvector's arbitrary global phase changes individual complex modal
 velocities. Fix the eigenbasis across frames/runs when analyzing coherence.
@@ -221,11 +239,10 @@ Trajectory sampling, not the MD integration step, sets the projection time axis.
 ## Displacement projection / complex normal coordinates
 
 `project_displacements` and `project_velocities` share mapping, coefficients,
-the batched Numba kernel and Parseval controls in `helpers/mode_projection.py`.
-Each public workflow supplies its own vector-batch iterator; neither calls the
-other, and the shared engine never selects a physical input field. It accepts the same legacy
-`.evec` file or `PhononModes` inputs (including `from_anphon` and direct arrays),
-uses only ISSE structures, and does **not** require frame velocities.
+the batched Numba kernel and Parseval controls in `phonons/mode_projection.py`.
+Each public workflow supplies its own vector-batch iterator and takes a
+`PhononModes` object. Displacement projection uses positions and does
+**not** require frame velocities.
 
 With an equilibrium supercell `reference` and the source-ordered `modes` above:
 
@@ -279,10 +296,11 @@ Choose one explicit `position_mode`, consistently across all frames:
 
 - **`"minimum_image"` (default):** difference `frame.positions - reference.positions`,
   minimum-imaged with the **supercell**, not the primitive cell. Handles wrapped
-  boundary crossings for small vibrational excursions. Assumes each atom stays
-  within half the supercell in fractional coordinates of its reference image.
-  There is no temporal unwrapping. The existing fractional-rounding MIC helper
-  is approximate for strongly skewed/non-reduced cells.
+  boundary crossings for small vibrational excursions. The MIC kernel uses a
+  Minkowski-reduced supercell and searches neighboring lattice images for the
+  shortest Cartesian displacement. This mode is appropriate when that image
+  is the intended one relative to the reference; it does not track diffusion
+  or perform temporal unwrapping.
 - **`"unwrapped"`:** require `frame.unwrapped_positions` for every frame. Subtract
   `reference.unwrapped_positions` if supplied, otherwise `reference.positions`.
   No MIC is applied. The caller must align the trajectory's unwrapped origin
@@ -294,7 +312,7 @@ For example, if the trajectory includes consistent unwrapped positions:
 
 ```python
 q, q2, norms, errors, Q = project_displacements(
-    trajectory, reference, "modes.evec",  # or modes=modes
+    trajectory, reference, modes=modes,
     position_mode="unwrapped", return_complex=True,
     parseval_tolerance=None,  # only if the supplied basis is incomplete
 )
@@ -323,7 +341,8 @@ commit [`57346cd6e00bd6277ef5a4a28f31e7c7fb2a932f`](https://github.com/ttadano/a
 
 Synthetic tests cover analytic complex Fourier projections using the required
 Numba kernel, full Parseval, Gamma/partial modes, explicit atomic order, malformed data and
-legacy equivalence. Displacement regressions also cover wrapped boundary
+equivalence between modes loaded from `.evec` and modes constructed from arrays.
+Displacement regressions also cover wrapped boundary
 crossings, explicit unwrapped origins, large excursions, triclinic cells,
 lazy batch invariance, zero displacement, fixed-cell/atom-order validation and
 an analytic coherent oscillation with matching modal velocities.

@@ -10,11 +10,11 @@ The project provides lightweight atomistic data structures, lazy trajectory I/O,
 
 - `Atoms`: a compact container for one atomistic configuration.
 - `Trajectory`: lazy, file-backed access to single-file or multi-file trajectories.
-- Native readers and writers for selected VASP, LAMMPS, and GPUMD/extended-XYZ files.
+- Readers and writers for selected VASP, LAMMPS, and Extended XYZ files.
 - Explicit unit handling for LAMMPS `metal` and `real` unit styles.
 - Dependency-light conversion utilities without ASE.
 - Phonon velocity/displacement projection and modal temperatures from legacy ALAMODE files, NumPy arrays, or the ALAMODE 2.0 Python API; optional complex modal velocities and normal coordinates.
-- Radial distribution function calculation using Numba.
+- Radial distribution function calculation using the C++ backend.
 - Mean squared displacement, velocity autocorrelation, and vibrational density of states utilities.
 - Periodic-boundary utilities for wrapping, unwrapping, and minimum-image distances.
 
@@ -40,7 +40,7 @@ Runtime dependencies are:
 - `spglib`
 - `numba`
 
-Numba is required at runtime for the projection, RDF, and Filon implementations.
+Numba is required at runtime for the projection and Filon implementations.
 Normal-mode projection uses Numba exclusively; there is no NumPy fallback or
 backend-selection argument.
 
@@ -65,6 +65,8 @@ ISSE converts parsed data to a consistent internal unit system:
 | Temperature | K |
 
 This convention is important when constructing `Atoms` objects manually or when passing data to writers.
+Import conversion constants and `ATOMIC_MASSES` from `isse.constants`, not
+from the package root (for example, `from isse.constants import THZ_TO_CM`).
 
 ## Supported file formats
 
@@ -73,9 +75,9 @@ This convention is important when constructing `Atoms` objects manually or when 
 | `poscar`, `vasp` | yes | yes | `Atoms` | POSCAR-like single configuration. Positive scaling factors only. Direct and Cartesian positions supported. |
 | `lammps-data` | yes | yes | `Atoms` | `atom_style atomic`; optional `Masses` and `Velocities`; orthogonal or restricted-triclinic cells. |
 | `lammps-dump`, `lammpstrj` | yes | yes | `Trajectory` | Lazy multi-frame dump reader; supports `x/y/z`, `xs/ys/zs`, `xu/yu/zu`, velocities, forces, masses, ids, types. |
-| `gpumd-dump`, `extxyz` | yes | yes | `Trajectory` | GPUMD/extended-XYZ style with `Lattice` and `Properties`. |
+| `extxyz` | yes | yes | `Trajectory` | GPUMD/extended-XYZ style with `Lattice` and `Properties`. |
 
-Aliases accepted by the converter include `data`, `dump`, `lammps_data`, `lammps_dump`, `xyz`, and `gpumd`.
+Aliases accepted by the converter include `data`, `dump`, `lammps_data`, `lammps_dump`, `xyz`, `gpumd`, and `gpumd-dump`.
 
 ## LAMMPS units
 
@@ -96,15 +98,15 @@ LAMMPS files must be read or written with an explicit unit style: `"metal"` or `
 | --- | --- | --- |
 | Positions/cell | Å | unchanged |
 | Velocities | Å/fs | unchanged |
-| Forces | kcal/mol/Å | multiplied by `0.0433641` on read; divided by it on write |
+| Forces | kcal/mol/Å | multiplied by `KCAL_MOL_TO_EV` (approximately `0.04336410424`) on read; divided by it on write |
 | Masses | amu | unchanged |
 
-For LAMMPS data files, the parser first tries to infer the unit style from the first line, for example an ISSE-written header such as `ISSE LAMMPS data file (units metal)`. If it cannot infer the style, pass `units` explicitly.
+For LAMMPS data files, pass `units="metal"` or `units="real"` to override any hint in the file title. Only when `units` is omitted does the parser look for a hint in the first line, for example `ISSE LAMMPS data file (units metal)`. A LAMMPS data file title is a free-form comment, so pass `units` explicitly when the title does not reliably identify the unit style.
 
 LAMMPS data files do not store element symbols directly. Pass `symbols=[...]` in atom-type order when symbols cannot be inferred from masses or when precise labels are required:
 
 ```python
-from isse.io.parse_lammps import parse_lammps
+from isse.io.read_lammps import parse_lammps
 
 atoms = parse_lammps(
     "structure.data",
@@ -114,12 +116,29 @@ atoms = parse_lammps(
 )
 ```
 
+When writing a LAMMPS dump, explicit masses are preserved per atom. For
+`lammps-data`, the `atom_style atomic` writer assigns one type per chemical
+symbol and rejects different masses within a type rather than averaging them.
+Both writers use tabulated masses if `Atoms.masses` is absent. LAMMPS dump
+I/O preserves which directions are periodic (`pp`) but not the specific
+nonperiodic boundary style. Nonperiodic directions are written as fixed
+(`ff`); absent `Atoms.pbc` is written as `pp pp pp`. The dump writer assigns
+one type ID per symbol in order of first appearance across the trajectory;
+it does not reuse type IDs stored in `Atoms.arrays`.
+
+Physical time and step count are separate metadata. `info["time"]` stores
+physical time in fs: ExtXYZ uses `Time`, and LAMMPS dumps use `ITEM: TIME`
+(fs with `real`, ps with `metal`). `info["timestep"]` stores the integer
+LAMMPS `ITEM: TIMESTEP` counter. If no counter is supplied, the dump writer
+uses the frame index. ExtXYZ does not use this counter; when `info["time"]`
+is absent its writer retains the historical frame-index fallback for `Time`.
+
 ## Basic usage
 
 ### Read a POSCAR
 
 ```python
-from isse.io.parse_vasp import parse_poscar
+from isse.io.read_vasp import parse_poscar
 
 atoms = parse_poscar("POSCAR")
 print(len(atoms))
@@ -129,8 +148,13 @@ print(atoms.positions)
 
 ### Read a lazy LAMMPS trajectory
 
+When the dump contains `type`, an explicit `symbols` mapping determines the
+chemical symbols even if a `mass` column is also present. The masses are kept
+as written in the dump. Without a `type` column, symbols are inferred from
+masses instead.
+
 ```python
-from isse.io.parse_lammps import parse_lammps
+from isse.io.read_lammps import parse_lammps
 
 trajectory = parse_lammps(
     "dump.lammpstrj",
@@ -151,12 +175,12 @@ Trajectory segments read with the same parser can be concatenated without
 loading frames into memory:
 
 ```python
-from isse.io.parse_gpumddump import parse_gpumd_dump
+from isse.io import read
 
 trajectory = sum([
-    parse_gpumd_dump("traj2ps.xyz"),
-    parse_gpumd_dump("traj10ps.xyz"),
-    parse_gpumd_dump("traj30ps.xyz"),
+    read("traj2ps.xyz", format="extxyz"),
+    read("traj10ps.xyz", format="extxyz"),
+    read("traj30ps.xyz", format="extxyz"),
 ])
 
 print(len(trajectory))
@@ -175,7 +199,7 @@ convert(
     "dump.lammpstrj",
     "trajectory.xyz",
     infile_type="lammps-dump",
-    outfile_type="gpumd-dump",
+    outfile_type="extxyz",
     input_units="metal",
     symbols=["Si"],
 )
@@ -212,11 +236,10 @@ convert(
 ### Write files directly
 
 ```python
-from isse.io.write_vasp import write_poscar
-from isse.io.write_lammps import write_lammps_dump
+from isse.io import write
 
-write_poscar("POSCAR.out", atoms, direct=True)
-write_lammps_dump("out.lammpstrj", trajectory, units="metal", fractional=False)
+write("POSCAR.out", atoms, format="vasp", fractional=True)
+write("out.lammpstrj", trajectory, format="lammps-dump", units="metal")
 ```
 
 ## Data model
@@ -239,7 +262,11 @@ Main fields:
 - `masses`: optional `(n_atoms,)` array in amu.
 - `forces`: optional `(n_atoms, 3)` array in eV/Å.
 - `arrays`: extra per-atom arrays such as `id`, `type`, or `groups`.
-- `info`: frame/configuration metadata such as `timestep` or POSCAR header.
+  Replication requires NumPy arrays with one row per atom, preserving dtype
+  and trailing dimensions, except that `id` is regenerated.
+- `info`: global frame/configuration metadata such as `time` (physical time
+  in fs), `timestep` (LAMMPS step counter), or the POSCAR header. Replication
+  copies this dictionary shallowly without transforming its values.
 
 Cell convention:
 
@@ -261,15 +288,12 @@ cartesian_position = fractional_position @ cell
 ```python
 from isse.radial_distribution import calculate_rdf
 
-rdf = calculate_rdf(trajectory, r_max=8.0, n_bins=400)
+rdf = calculate_rdf(trajectory, r_max=8.0, n_bins=400, n_threads=4)
 print(rdf["r"])       # shape (n_bins,)
 print(rdf["g_r"])     # shape (n_frames, n_bins)
-
-partial_rdf = calculate_rdf(trajectory, r_max=8.0, n_bins=400, partial=True)
-print(partial_rdf["partial_g_r"][("O", "Si")])  # shape (n_frames, n_bins)
 ```
 
-The RDF implementation assumes periodic boundary conditions and returns one RDF per frame for trajectory inputs. Passing a single `Atoms` object returns one-dimensional arrays for that single configuration. RDF histograms are computed with Numba, parallelized over frames.
+`calculate_rdf` requires the C++ extension and computes total and species-resolved RDFs for a fixed periodic cell with at least two atoms. The kernel uses minimum-image distances in a Minkowski-reduced cell and caps the cutoff at half the shortest nonzero lattice translation. The returned `r` gives the bin centers for the effective cutoff. The calculation reads trajectory frames in batches and can parallelize them with `n_threads`. A single `Atoms` object returns a one-dimensional `g_r` array for the total RDF. See the [RDF guide](docs/radial_distribution.md#partial-rdfs) for partial RDF shapes and pair selection.
 
 ## Mean squared displacement
 
@@ -284,33 +308,37 @@ lag_time, li_msd = calculate_msd(timed_trajectory, every=2, species="Li", remove
 ```
 
 `every` sets the output lag interval in frames (default: `1`). MSD still uses
-all available time origins at each reported lag. If frames have `info["timestep"]`
-metadata, ISSE returns `(lag_time, msd)` with a zero-based lag axis in the metadata's
-units. LAMMPS dump timestamps are simulation step numbers, not physical times.
-Timing metadata, when present, must be available for every frame, strictly
+all available time origins at each reported lag. With `info["time"]`, ISSE
+returns `(lag_time, msd)` with a zero-based lag axis in fs. Without physical times,
+it can instead use `info["timestep"]` without conversion (e.g. in LAMMPS simulation
+steps). The selected timing metadata must be available for every frame, strictly
 increasing, and uniformly spaced.
 
-By default, ISSE uses explicit unwrapped coordinates if available throughout; otherwise it
-reconstructs them in a fixed, fully periodic cell. Reconstruction requires
-motion of less than half a box in each fractional direction between stored
-frames. Set `position_mode="cartesian"` for already continuous positions stored
-in `positions` or for nonperiodic trajectories. When `remove_com=True`, the
+By default, ISSE uses explicit unwrapped coordinates if available throughout;
+otherwise it reconstructs them in a fixed cell along the periodic lattice
+directions only. `pbc=None` means all directions are periodic. Reconstruction
+requires consistent periodic directions and motion of less than half a box in
+each periodic fractional direction between stored frames. Set
+`position_mode="cartesian"` for already continuous positions stored in
+`positions`, including when the cell changes. When `remove_com=True`, the
 mass-weighted motion of the whole system is removed before filtering by species.
 
 ## Phonon modal temperatures
 
 ```python
-from isse.io.parse_gpumddump import parse_gpumd_dump
-from isse.io.parse_vasp import parse_poscar
-from isse.phonon_temperatures import calculate_temperature
+from isse.io.read_extxyz import read_extxyz
+from isse.io.read_vasp import parse_poscar
+from isse import PhononModes, calculate_temperature
 
-trajectory = parse_gpumd_dump("production.xyz")
+trajectory = read_extxyz("production.xyz")
 reference = parse_poscar("POSCAR")
 
+# primitive is the source-ordered Atoms object, with explicit ALAMODE masses.
+modes = PhononModes.from_evec("modes.evec", primitive=primitive)
 results = calculate_temperature(
     trajectory=trajectory,
     reference_atoms=reference,
-    evec_filepath="modes.evec",
+    modes=modes,
     batch_size=100,
 )
 
@@ -324,7 +352,7 @@ Requirements for this workflow:
 - The trajectory frames must include velocities in Å/fs.
 - Masses must be available in the reference or first frame. Frame masses are otherwise optional; any supplied masses must agree with the projection masses.
 - Every frame must match the reference species sequence and fixed cell (absolute tolerance 1e-8 Å). Species checks cannot detect permutations of same-element atoms; stable atomic identity/order is the caller's responsibility.
-- The ALAMODE `.evec` file is read by `isse.io.parse_alamode.read_alamode_evec`.
+- The ALAMODE `.evec` file is read by `isse.io.read_alamode.read_alamode_evec`.
 - A Parseval consistency check is performed by default; pass `parseval_tolerance=None` to disable completeness checking, not numerical-integrity checks. Non-finite results always raise an error; valid zero-norm frames retain NaN relative errors.
 - For partial Gamma mode lists, `calculate_temperature` retains all supplied modes and logs a warning instead of guessing acoustic indices. Complete mode lists keep the legacy first-three-acoustic assumption.
 
@@ -386,6 +414,22 @@ for image conventions, completeness checks and phase limitations.
 
 Public workflows, including `PhononModes`, `project_velocities`,
 `project_displacements`, and `calculate_temperature`, are also available from the top-level `isse` package.
+
+Python sources under `src/isse` are grouped by domain:
+
+- `core/` contains atomistic data structures, constants, and unit conversions.
+- `analysis/` contains trajectory observables such as MSD, RDF, and spectral analysis.
+- `phonons/` contains phonon modes, projections, and mode temperatures.
+- `io/` contains format readers, writers, and conversion, including the
+  Python Extended XYZ modules `io/read_extxyz.py` and `io/write_extxyz.py`.
+- `helpers/` contains geometry, symmetry, and projection utilities.
+
+The native Extended XYZ parser lives in `cpp/io/extxyz/`.
+Nanobind registration lives in `cpp/bindings/` and exposes the `isse._cpp`
+extension. The Python and C++ benchmark drivers live in `benchmarks/`.
+Configure CMake from `cpp/` with `-DISSE_BUILD_BENCHMARKS=ON` to build the
+`benchmark_parser` target. Use a fresh build directory if the previous one was
+configured with the old CMake source path.
 
 Recommended checks while developing:
 
