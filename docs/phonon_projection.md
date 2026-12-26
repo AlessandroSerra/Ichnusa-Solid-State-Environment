@@ -86,7 +86,8 @@ q, qdot2, norms, errors = project_velocities(trajectory, reference, modes=modes)
 
 `from_evec` checks the lattice against the supplied primitive. Text eigenvalues
 are signed squared frequencies in Rydberg units: conversion is
-`sign(omega2) * sqrt(abs(omega2)) * 109737.3156816` cm⁻¹. Frequencies are metadata;
+`sign(omega2) * sqrt(abs(omega2)) * RY_TO_CM`, where `RY_TO_CM` is the
+CODATA 2022 Rydberg constant in cm⁻¹ (`109737.31568157`). Frequencies are metadata;
 they are not used to scale velocity projections. Truncated mode blocks now
 raise an error rather than leaving uninitialized eigenvectors.
 

@@ -3,15 +3,30 @@ from __future__ import annotations
 from numpy import asarray
 from numpy.typing import NDArray
 
-# NIST CODATA: https://physics.nist.gov/cuu/Constants/index.html
-ANGSTROM_TO_BOHR: float = 1.8897259886
-BOHR_TO_ANGSTROM: float = 0.5291772106
-AMU_A2_FS2_TO_EV: float = 103.64269653
-THZ_TO_CM: float = 33.3564095198
-KB_EV_K: float = 8.617333262e-5
-KCAL_MOL_TO_EV: float = 0.0433641
+# CODATA 2022 Bohr radius: https://physics.nist.gov/cgi-bin/cuu/Value?bohrrada0
+# NIST gives 5.29177210544e-11 m; one angstrom is exactly 1e-10 m.
+BOHR_TO_ANGSTROM: float = 0.529177210544
+ANGSTROM_TO_BOHR: float = 1.0 / BOHR_TO_ANGSTROM
+
+# CODATA 2022 recommended values: https://physics.nist.gov/cuu/Constants/
+_ATOMIC_MASS_KG = 1.66053906892e-27
+_RYDBERG_PER_M = 10_973_731.568_157
+
+# Exact SI values as tabulated by NIST; the joule equivalent of an
+# electronvolt follows from the exact elementary charge.
+_EV_IN_JOULES = 1.602176634e-19
+_SPEED_OF_LIGHT_M_PER_S = 299_792_458
+_BOLTZMANN_J_PER_K = 1.380649e-23
+_AVOGADRO_PER_MOL = 6.02214076e23
+
+# (angstrom / fs)**2 = 1e10 (m / s)**2; 1 THz = 1e12 Hz.
+AMU_A2_FS2_TO_EV: float = _ATOMIC_MASS_KG * 1e10 / _EV_IN_JOULES
+THZ_TO_CM: float = 1e12 / _SPEED_OF_LIGHT_M_PER_S / 100
+KB_EV_K: float = _BOLTZMANN_J_PER_K / _EV_IN_JOULES
+# A thermochemical kilocalorie is exactly 4184 J.
+KCAL_MOL_TO_EV: float = 4184 / (_AVOGADRO_PER_MOL * _EV_IN_JOULES)
 PS_TO_FS: float = 1e3
-RY_TO_CM: float = 109737.3156816
+RY_TO_CM: float = _RYDBERG_PER_M / 100
 
 # Approximate standard atomic weights in unified atomic mass units (u).
 # Values are intended for generic numerical use, not for isotope-resolved

@@ -13,14 +13,6 @@ from .analysis.vibrational_spectra import (
     vibrational_density_of_states,
 )
 from .core.constants import (
-    AMU_A2_FS2_TO_EV,
-    ANGSTROM_TO_BOHR,
-    ATOMIC_MASSES,
-    BOHR_TO_ANGSTROM,
-    THZ_TO_CM,
-    KB_EV_K,
-    KCAL_MOL_TO_EV,
-    PS_TO_FS,
     mass_from_symbol,
     masses_from_symbols,
     symbol_from_mass,
@@ -51,14 +43,6 @@ for _module_path in (
 del _module_path, _module, _old_name
 
 __all__ = [
-    "AMU_A2_FS2_TO_EV",
-    "ANGSTROM_TO_BOHR",
-    "ATOMIC_MASSES",
-    "BOHR_TO_ANGSTROM",
-    "THZ_TO_CM",
-    "KB_EV_K",
-    "KCAL_MOL_TO_EV",
-    "PS_TO_FS",
     "PhononModes",
     "calculate_msd",
     "calculate_rdf",

@@ -65,6 +65,8 @@ ISSE converts parsed data to a consistent internal unit system:
 | Temperature | K |
 
 This convention is important when constructing `Atoms` objects manually or when passing data to writers.
+Import conversion constants and `ATOMIC_MASSES` from `isse.constants`, not
+from the package root (for example, `from isse.constants import THZ_TO_CM`).
 
 ## Supported file formats
 
@@ -96,7 +98,7 @@ LAMMPS files must be read or written with an explicit unit style: `"metal"` or `
 | --- | --- | --- |
 | Positions/cell | Å | unchanged |
 | Velocities | Å/fs | unchanged |
-| Forces | kcal/mol/Å | multiplied by `0.0433641` on read; divided by it on write |
+| Forces | kcal/mol/Å | multiplied by `KCAL_MOL_TO_EV` (approximately `0.04336410424`) on read; divided by it on write |
 | Masses | amu | unchanged |
 
 For LAMMPS data files, pass `units="metal"` or `units="real"` to override any hint in the file title. Only when `units` is omitted does the parser look for a hint in the first line, for example `ISSE LAMMPS data file (units metal)`. A LAMMPS data file title is a free-form comment, so pass `units` explicitly when the title does not reliably identify the unit style.
