@@ -311,11 +311,13 @@ it can instead use `info["timestep"]` without conversion (e.g. in LAMMPS simulat
 steps). The selected timing metadata must be available for every frame, strictly
 increasing, and uniformly spaced.
 
-By default, ISSE uses explicit unwrapped coordinates if available throughout; otherwise it
-reconstructs them in a fixed, fully periodic cell. Reconstruction requires
-motion of less than half a box in each fractional direction between stored
-frames. Set `position_mode="cartesian"` for already continuous positions stored
-in `positions` or for nonperiodic trajectories. When `remove_com=True`, the
+By default, ISSE uses explicit unwrapped coordinates if available throughout;
+otherwise it reconstructs them in a fixed cell along the periodic lattice
+directions only. `pbc=None` means all directions are periodic. Reconstruction
+requires consistent periodic directions and motion of less than half a box in
+each periodic fractional direction between stored frames. Set
+`position_mode="cartesian"` for already continuous positions stored in
+`positions`, including when the cell changes. When `remove_com=True`, the
 mass-weighted motion of the whole system is removed before filtering by species.
 
 ## Phonon modal temperatures

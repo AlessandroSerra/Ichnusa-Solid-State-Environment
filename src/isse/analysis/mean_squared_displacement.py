@@ -30,12 +30,13 @@ def calculate_msd(
     trajectory
         Nonempty sequence of frames, including a lazy ``Trajectory``. Frames
         must be uniformly spaced and preserve atom identities and order.
-    every
-        Output frame-lag interval. For example, ``every=2`` returns lags
-        0, 2, 4, ... while still using every available time origin for each
-        lag. It does not skip input frames, including during unwrapping.
-    max_lag
-        Largest frame lag to return, inclusive. Defaults to ``len(trajectory) - 1``.
+    every : int
+        Positive output frame-lag interval; booleans are not accepted. For
+        example, ``every=2`` returns lags 0, 2, 4, ... while still using every
+        available time origin. It does not skip input frames during unwrapping.
+    max_lag : int or None
+        Largest frame lag to return, inclusive. Booleans are not accepted.
+        Defaults to ``len(trajectory) - 1``.
     species
         Restrict the average to this chemical symbol. By default use all atoms.
     position_mode
@@ -62,11 +63,13 @@ def calculate_msd(
 
     Notes
     -----
-    Wrapped reconstruction assumes a fixed, fully periodic cell and motion
-    strictly less than half a box in each fractional direction between stored
-    frames. It accumulates consecutive displacements, not minimum images at
-    each lag. Explicit unwrapped and Cartesian modes measure laboratory-frame
-    displacements, including any motion caused by cell deformation.
+    Wrapped reconstruction requires a fixed cell and consistent periodic
+    directions across frames. ``pbc=None`` means all directions are periodic.
+    Between stored frames, motion must be strictly less than half a box in
+    each periodic fractional direction. Crossings are counted as integer
+    lattice translations between consecutive frames, not as minimum images
+    at each lag. Explicit unwrapped and Cartesian modes measure
+    laboratory-frame displacements, including motion caused by cell deformation.
 
     Frames are read once. Only the selected coordinate histories are stored
     for the FFT, which takes O(n_frames log n_frames) work per selected atom.
@@ -75,6 +78,8 @@ def calculate_msd(
     n_frames = len(trajectory)
     if n_frames == 0:
         raise ValueError("trajectory must contain at least one frame")
+    if isinstance(every, (bool, np.bool_)):
+        raise ValueError("every must be a positive integer, not a boolean")
     try:
         every = index(every)
     except TypeError as exc:
@@ -84,6 +89,8 @@ def calculate_msd(
     if max_lag is None:
         max_lag = n_frames - 1
     else:
+        if isinstance(max_lag, (bool, np.bool_)):
+            raise ValueError("max_lag must be an integer, not a boolean")
         try:
             max_lag = index(max_lag)
         except TypeError as exc:
@@ -140,8 +147,18 @@ def _collect_displacements(
             raise ValueError("wrapped positions require an invertible cell") from exc
         if not np.isfinite(inverse_cell).all():
             raise ValueError("wrapped positions require a finite inverse cell")
-        cumulative = np.zeros((len(symbols) if remove_com else n_selected, 3))
-        wrapped_state = (cell, inverse_cell, cumulative)
+        all_periodic = (True, True, True)
+        periodic = all_periodic if first.pbc is None else tuple(first.pbc)
+        mask = np.array(periodic, dtype=bool)
+        # Restrict the transform and the image counts to periodic lattice vectors.
+        periodic_inverse = inverse_cell if periodic == all_periodic else inverse_cell[:, mask]
+        periodic_cell = cell if periodic == all_periodic else cell[mask]
+        images = np.zeros(
+            (len(symbols) if remove_com else n_selected, len(periodic_cell)), dtype=np.int64,
+        )
+        # Bound each crossing count so its worst-case sum fits in int64.
+        jump_limit = (1 << 63) // max(len(trajectory) - 1, 1)
+        wrapped_state = (cell, periodic_inverse, periodic_cell, images, jump_limit)
 
     masses = weights = None
     if remove_com:
@@ -197,16 +214,22 @@ def _collect_displacements(
             raise ValueError(f"frame {i}: positions must be finite")
 
         if wrapped_state is not None:
-            cell, inverse_cell, cumulative = wrapped_state
+            cell, periodic_inverse, periodic_cell, images, jump_limit = wrapped_state
             if not np.allclose(frame.cell, cell, atol=1e-8, rtol=0):
                 raise ValueError(f"frame {i}: wrapped reconstruction requires a fixed cell")
-            fractional = coordinates @ inverse_cell
+            frame_periodic = all_periodic if frame.pbc is None else tuple(frame.pbc)
+            if frame_periodic != periodic:
+                raise ValueError(f"frame {i}: wrapped reconstruction requires consistent periodic directions")
+            fractional = coordinates @ periodic_inverse
             if previous_fractional is not None:
-                step = fractional - previous_fractional
-                step -= np.rint(step)
-                cumulative += step @ cell
+                jumps = np.rint(fractional - previous_fractional)
+                if not np.all(np.abs(jumps) < jump_limit):
+                    raise ValueError(f"frame {i}: wrapped crossings must fit in int64")
+                images -= jumps.astype(np.int64)
+            if origin is None:
+                origin = coordinates.copy()
             previous_fractional = fractional
-            displacement = cumulative
+            displacement = (coordinates - origin) + images @ periodic_cell
         else:
             if origin is None:
                 origin = coordinates.copy()

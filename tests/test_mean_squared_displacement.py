@@ -89,6 +89,54 @@ class MSDTests(unittest.TestCase):
         self.assertEqual(reads, list(range(len(frames))))
         assert_allclose(actual, direct_msd(fractional @ cell)[::2], atol=1e-12)
 
+    def test_wrapped_ballistic_msd_without_accumulated_roundoff(self):
+        # Eleven samples per period produce a constant 0.1 Å displacement
+        # between frames, including across the periodic boundary.
+        cycle = make_frames(
+            (np.arange(11) / 10)[:, None, None] * [1., 0., 0.],
+            cell=np.diag([1.1, 2., 3.]),
+        )
+        n_frames = 10_001
+        frames = [cycle[i % len(cycle)] for i in range(n_frames)]
+        lag = n_frames // 2
+        actual = calculate_msd(frames, every=lag, max_lag=lag, position_mode="wrapped")
+        # Use a midrange lag to avoid cancellation at the endpoint of the FFT.
+        # Allow roundoff in the FFT and fractional/cartesian arithmetic.
+        assert_allclose(actual, [0., (lag / 10)**2], rtol=5e-14, atol=0.)
+
+    def test_wrapped_image_count_rejects_unrepresentable_crossing(self):
+        frames = make_frames(np.array([[[0., 0., 0.]], [[1e22, 0., 0.]]]))
+        with self.assertRaisesRegex(ValueError, "frame 1: wrapped crossings must fit in int64"):
+            calculate_msd(frames, position_mode="wrapped")
+
+    def test_wrapped_msd_only_reconstructs_periodic_lattice_directions(self):
+        fractional = np.array([[[0.9, 0.1, 0.1]], [[0.1, 0.1, 0.9]]])
+        cell = np.array([[10., 0., 0.], [1., 10., 0.], [2., 0., 10.]])
+        frames = make_frames(fractional @ cell, cell=cell)
+        for frame in frames:
+            frame.pbc = [True, True, False]
+        # Cross one periodic x boundary; retain the full +0.8 c translation.
+        expected = 3.6**2 + 8.0**2
+        for mode in ("auto", "wrapped"):
+            with self.subTest(mode=mode):
+                assert_allclose(calculate_msd(frames, position_mode=mode), [0., expected])
+
+        for frame in frames:
+            frame.pbc = [False, False, False]
+        assert_allclose(
+            calculate_msd(frames, position_mode="wrapped"),
+            direct_msd(fractional @ cell),
+        )
+
+    def test_wrapped_msd_requires_consistent_periodic_directions(self):
+        frames = make_frames(np.array([[[9., 0., 0.]], [[1., 0., 0.]]]))
+        frames[1].pbc = [True, True, True]
+        assert_allclose(calculate_msd(frames, position_mode="wrapped"), [0., 4.])
+        frames[1].pbc = [False, True, True]
+        with self.assertRaisesRegex(ValueError, "frame 1: .*periodic directions"):
+            calculate_msd(frames, position_mode="wrapped")
+        assert_allclose(calculate_msd(frames, position_mode="cartesian"), [0., 64.])
+
     def test_explicit_unwrapped_is_preferred_even_for_large_steps(self):
         continuous = np.arange(7)[:, None, None] * np.array([[[8., 0., 0.]]])
         frames = make_frames(continuous % 10, unwrapped=continuous)
@@ -166,6 +214,17 @@ class MSDTests(unittest.TestCase):
         ]:
             with self.subTest(kwargs=kwargs), self.assertRaisesRegex(ValueError, error):
                 calculate_msd(frames, **kwargs)
+
+    def test_lag_options_reject_booleans_but_accept_numpy_integers(self):
+        frames = make_frames(np.zeros((3, 1, 3)))
+        for name in ("every", "max_lag"):
+            for value in (True, False, np.bool_(True), np.bool_(False)):
+                with self.subTest(name=name, value=value, dtype=type(value)):
+                    with self.assertRaisesRegex(ValueError, name):
+                        calculate_msd(frames, **{name: value})
+
+        assert_array_equal(calculate_msd(frames, every=np.int64(2)), [0., 0.])
+        assert_array_equal(calculate_msd(frames, max_lag=np.int64(0)), [0.])
 
     def test_inconsistent_frames(self):
         frames = make_frames(np.zeros((2, 1, 3)))
