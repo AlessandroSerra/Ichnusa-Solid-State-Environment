@@ -16,6 +16,7 @@ from ..core.constants import (
     symbol_from_mass,
 )
 from ..core.structures import Atoms, Trajectory
+from ..helpers.geometry import wrap_positions
 
 logger = getLogger(__name__)
 
@@ -703,11 +704,7 @@ def _read_frame_lammps_dump(
     elif has_scaled_positions:
         positions = scaled_positions_raw @ cell
     elif unwrapped_positions is not None:
-        scaled_positions = np.linalg.solve(
-            cell.T,
-            unwrapped_positions.T,
-        ).T
-        positions = (scaled_positions % 1.0) @ cell
+        positions = wrap_positions(unwrapped_positions, cell, pbc=pbc)
     else:
         raise ValueError(
             f"No supported position format found in {filepath} LAMMPS dump"

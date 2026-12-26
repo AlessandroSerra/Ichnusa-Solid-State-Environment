@@ -249,6 +249,27 @@ def test_dump_writer_keeps_completed_frames_when_later_box_is_invalid(tmp_path):
     np.testing.assert_array_equal(trajectory[0].cell, cell)
 
 
+def test_dump_wraps_unwrapped_only_positions_without_rounding_to_upper_bound(tmp_path):
+    path = tmp_path / "unwrapped.dump"
+    path.write_text("""ITEM: TIMESTEP
+0
+ITEM: NUMBER OF ATOMS
+1
+ITEM: BOX BOUNDS pp pp ff
+0 10
+0 10
+0 10
+ITEM: ATOMS id type xu yu zu
+1 1 -1e-16 0 12
+""")
+    frame = read(path, format="lammps-dump", units="metal", symbols=["Si"])[0]
+    assert frame.pbc == [True, True, False]
+    np.testing.assert_array_equal(frame.positions[0, :2], [0., 0.])
+    # The fractional/cartesian round trip may round the nonperiodic component.
+    np.testing.assert_allclose(frame.positions[0, 2], 12., rtol=4 * np.finfo(float).eps, atol=0.)
+    np.testing.assert_array_equal(frame.unwrapped_positions, [[-1e-16, 0., 12.]])
+
+
 _DATA = """LAMMPS data file
 
 2 atoms
