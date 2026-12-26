@@ -7,50 +7,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "isse"
-version = "0.0.1"
-description = "Ichnusa Solid State Environment"
-readme = "README.md"
-requires-python = ">=3.11"
-dependencies = [
-    "numpy",
-    "spglib",
-    "numba",
-]
-
-[tool.scikit-build]
-cmake.source-dir = "cpp"
-cmake.build-type = "Release"
-cmake.define.CMAKE_EXPORT_COMPILE_COMMANDS = "ON"
-build-dir = "build/{wheel_tag}"
-
-wheel.packages = ["src/isse"]
-wheel.cmake = true
-sdist.exclude = [
-    "**/build/**",
-    "**/build_nb/**",
-    "**/*.xyz",
-    "**/*.o",
-    "**/*.so",
-    "**/*.back",
-    "trials/**",
-    "archive/**",
-    "benchmarks/**",
-    "dist/**",
-]
-
-[dependency-groups]
-dev = [
-    "ase>=3.30.0",
-    "ase-extxyz>=0.1.2",
-    "extxyz>=0.4.8",
-    "ipython>=9.19.1",
-    "nanobind>=3.1.0",
-    "pytest>=9.2.0",
-]
-
-[project]
-name = "isse"
-version = "0.1.0"
+version = "0.1.0a1" # usa "0.1.0" se vuoi già fare un rilascio stabile
 description = "Ichnusa Solid State Environment"
 readme = "README.md"
 license = "BSD-3-Clause"
@@ -59,7 +16,14 @@ requires-python = ">=3.11"
 authors = [
     { name = "Alessandro Serra" },
 ]
-keywords = ["solid-state", "physics", "phonons", "molecular-dynamics", "condensed-matter", "computational-physics"]
+keywords = [
+    "solid-state",
+    "physics",
+    "phonons",
+    "molecular-dynamics",
+    "condensed-matter",
+    "computational-physics",
+]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
@@ -81,3 +45,42 @@ dependencies = [
 Homepage = "https://github.com/AlessandroSerra/Ichnusa-Solid-State-Environment"
 Repository = "https://github.com/AlessandroSerra/Ichnusa-Solid-State-Environment"
 Issues = "https://github.com/AlessandroSerra/Ichnusa-Solid-State-Environment/issues"
+
+[tool.scikit-build]
+cmake.source-dir = "cpp"
+cmake.build-type = "Release"
+cmake.define.CMAKE_EXPORT_COMPILE_COMMANDS = "ON"
+build-dir = "build/{wheel_tag}"
+
+wheel.packages = ["src/isse"]
+wheel.cmake = true
+sdist.exclude = [
+    "**/build/**",
+    "**/build_nb/**",
+    "**/*.xyz",
+    "**/*.o",
+    "**/*.so",
+    "**/*.back",
+    "trials/**",
+    "archive/**",
+    "benchmarks/**",
+    "dist/**",
+    "uv.lock",
+    ".clangd",
+    "cpp/third_party/fast_float/tests/**",
+    "cpp/third_party/fast_float/benchmarks/**",
+    "cpp/third_party/fast_float/docs/**",
+    "cpp/third_party/fast_float/fuzz/**",
+    "cpp/third_party/fast_float/script/**",
+    "cpp/third_party/fast_float/.github/**",
+]
+
+[dependency-groups]
+dev = [
+    "ase>=3.30.0",
+    "ase-extxyz>=0.1.2",
+    "extxyz>=0.4.8",
+    "ipython>=9.19.1",
+    "nanobind>=3.1.0",
+    "pytest>=9.2.0",
+]
