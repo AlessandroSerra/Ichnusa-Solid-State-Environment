@@ -5,7 +5,7 @@ import numpy as np
 import numpy.testing as npt
 import pytest
 
-_cpp = pytest.importorskip("isse._cpp")
+from isse import _cpp
 
 
 @pytest.fixture
