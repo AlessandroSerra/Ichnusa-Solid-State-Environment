@@ -101,12 +101,17 @@ species. A requested pair with zero available atom pairs gives a row of zeros.
 
 ## Batching and native arrays
 
-`batch_size` sets how many frames Python reads and packs at a time. The
-default `-1` packs all frames into one batch. Use a positive batch size to
-limit how many input frames are packed together. The C++ kernel divides each
-batch among up to `n_threads` workers, with a default of one. The returned
-array contains all frame rows.
-Each frame visits every distinct pair, so pair enumeration scales as
+`batch_size` sets how many frames Python packs for each histogram call. The
+default `-1` packs all frames into one histogram batch; a positive value
+bounds the number of frames packed together. When a trajectory supplies a
+batch reader, frames are also loaded in batches. With `batch_size=-1`, the
+reader loads at most 256 frames at a time. Otherwise the read size is capped
+by `batch_size`. Trajectories without a batch reader are read sequentially.
+
+`n_threads` is the maximum worker count requested for both batch reading
+(where available) and the C++ histogram. The stages do not overlap. The
+returned array contains all frame rows. Each frame visits every distinct
+pair, so pair enumeration scales as
 $O(N^2)$ per frame.
 
 The [native binding](../cpp/bindings/compute_rdf.cpp) accepts aligned,

@@ -15,6 +15,7 @@ from ..helpers.minkowski_reduce import minkowski_reduce
 logger = getLogger(__name__)
 
 _CELL_ATOL = 1e-12
+_DEFAULT_READ_BATCH_SIZE = 256
 
 
 def calculate_rdf(
@@ -51,7 +52,9 @@ def calculate_rdf(
         pairs (e.g. ``("O", "H")`` and ``("H", "O")``) are deduplicated, keeping
         the first occurrence.
     n_threads : int, optional
-        Number of C++ workers requested, defaulting to one.
+        Maximum workers requested for the C++ histogram and, when supported,
+        for reading frames in batches. The two stages run separately. Defaults
+        to one.
 
     Returns
     -------
@@ -74,7 +77,7 @@ def calculate_rdf(
     if species_pairs is not None and len(species_pairs) == 0:
         raise ValueError("species_pairs must contain at least one pair.")
 
-    frames = iter((trajectory,) if isinstance(trajectory, Atoms) else trajectory)
+    frames = _iter_rdf_frames(trajectory, batch_size, n_threads)
     first_frame = next(frames, None)
     if first_frame is None:
         raise ValueError("No trajectory frames were read.")
@@ -180,6 +183,20 @@ def calculate_rdf(
     if partial:
         result["pairs"] = tuple(effective_pairs)
     return result
+
+
+def _iter_rdf_frames(
+    trajectory: Trajectory | Atoms, batch_size: int, n_threads: int,
+) -> Iterator[Atoms]:
+    if isinstance(trajectory, Atoms):
+        yield trajectory
+    elif isinstance(trajectory, Trajectory) and trajectory._batch_reader is not None:
+        read_size = _DEFAULT_READ_BATCH_SIZE if batch_size == -1 else batch_size
+        for start in range(0, len(trajectory), read_size):
+            chunk = trajectory[start:start + read_size]
+            yield from chunk.read_frames(n_threads=min(n_threads, len(chunk)))
+    else:
+        yield from trajectory
 
 
 def _iter_position_batches(

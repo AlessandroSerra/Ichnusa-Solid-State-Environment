@@ -48,6 +48,36 @@ def test_rdf_logs_cutoff_and_worker_adjustments(caplog, capsys):
     assert_array_equal(result["r"], [1.25, 3.75])
 
 
+def test_rdf_uses_the_batch_reader_in_order_without_rereading_frames(tmp_path):
+    path = tmp_path / "frames.xyz"
+    path.touch()
+    frames = [
+        Atoms(["Si", "Si"], np.eye(3) * 10, [[0, 0, 0], [1 + i * 0.5, 0, 0]])
+        for i in range(5)
+    ]
+    requests = []
+    single_reads = []
+
+    def read_frame(path, offset):
+        single_reads.append(offset)
+        return frames[offset]
+
+    def read_batch(path, offsets, n_threads):
+        requests.append((tuple(offsets), n_threads))
+        return [frames[offset] for offset in offsets]
+
+    streaming = Trajectory(path, range(len(frames)), read_frame)
+    expected = calculate_rdf(streaming, 4., 8, batch_size=2, n_threads=2)
+    assert single_reads == list(range(len(frames)))
+    single_reads.clear()
+    batch = Trajectory(path, range(len(frames)), read_frame, batch_reader=read_batch)
+    actual = calculate_rdf(batch, 4., 8, batch_size=2, n_threads=2)
+    assert requests == [((0, 1), 2), ((2, 3), 2), ((4,), 1)]
+    assert single_reads == []
+    assert_array_equal(actual["r"], expected["r"])
+    assert_array_equal(actual["g_r"], expected["g_r"])
+
+
 class RDFTests(unittest.TestCase):
     def test_hexagonal_cell_counts_nearest_periodic_image(self):
         sqrt_three = np.sqrt(3.0)
