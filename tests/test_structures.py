@@ -2,7 +2,7 @@ import numpy as np
 import numpy.testing as npt
 import pytest
 
-from isse.core.structures import Atoms
+from isse.core.structures import Atoms, Trajectory
 from isse.helpers.geometry import pairwise_distances_mic
 
 
@@ -77,6 +77,29 @@ def test_atoms_preserves_unspecified_pbc():
 def test_atoms_rejects_malformed_pbc(pbc, error):
     with pytest.raises(error, match="pbc"):
         Atoms(symbols=["H"], cell=np.eye(3), positions=np.zeros((1, 3)), pbc=pbc)
+
+
+@pytest.mark.parametrize("selection, expected", [
+    (slice(1, 4), [1, 2, 3]), (slice(None, None, -2), [4, 2, 0]), (slice(3, 3), []),
+])
+def test_single_file_slicing_preserves_laziness_and_batch_reader(tmp_path, selection, expected):
+    path = tmp_path / "frames.xyz"
+    path.touch()
+    requests = []
+
+    def read_batch(filepath, offsets, n_threads):
+        requests.append((filepath, list(offsets), n_threads))
+        return [Atoms(["H"], np.eye(3), [[i, 0, 0]]) for i in offsets]
+
+    def read_frame(filepath, offset):
+        pytest.fail("Expected slicing to be lazy and loading to use the batch reader")
+
+    trajectory = Trajectory(path, range(5), read_frame, batch_reader=read_batch)
+    selected = trajectory[selection]
+    assert requests == []
+    assert selected.paths == ((path,) if expected else ())
+    assert [f.positions[0, 0] for f in selected.read_frames(n_threads=2)] == expected
+    assert requests == ([(path, expected, 2)] if expected else [])
 
 
 def test_atoms_checks_shape_of_array_like_input():

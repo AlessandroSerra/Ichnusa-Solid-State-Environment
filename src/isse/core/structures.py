@@ -376,6 +376,15 @@ class Trajectory(Sequence[Atoms]):
     ) -> Atoms | Trajectory:
 
         if isinstance(index, slice):
+            if len(self._paths) == 1:
+                selected = self._offsets[0][index]
+                return Trajectory._from_parts(
+                    paths=self._paths if selected else (),
+                    offsets=(selected,) if selected else (),
+                    reader=self._reader,
+                    batch_reader=self._batch_reader,
+                )
+
             paths: list[Path] = []
             offsets: list[list[int]] = []
 
