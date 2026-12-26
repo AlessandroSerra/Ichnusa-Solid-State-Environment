@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from functools import partial
 
 import numpy as np
@@ -108,6 +108,22 @@ def project_velocities(
         If the per-frame Parseval error exceeds the requested tolerance, or
         projection/norm results are non-finite even with validation disabled.
     """
+    return _project_velocities(
+        trajectory, reference_atoms, modes, batch_size, parseval_tolerance,
+        return_complex=return_complex,
+    )
+
+
+def _project_velocities(
+    trajectory: Trajectory,
+    reference_atoms: Atoms,
+    modes: PhononModes,
+    batch_size: int,
+    parseval_tolerance: float | None,
+    *,
+    return_complex: bool = False,
+    observe_complete_batch: Callable[[NDArray[np.float64], NDArray[np.float64]], None] | None = None,
+) -> tuple:
     return _project_vectors(
         trajectory,
         reference_atoms,
@@ -115,6 +131,7 @@ def project_velocities(
         batch_size,
         parseval_tolerance,
         return_complex=return_complex,
+        observe_complete_batch=observe_complete_batch,
         vector_batches=partial(
             _iter_velocity_batches,
             reference_atoms=reference_atoms,

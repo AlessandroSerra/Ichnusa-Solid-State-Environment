@@ -9,7 +9,7 @@ from numpy.typing import NDArray
 
 from ..core.constants import AMU_A2_FS2_TO_EV, KB_EV_K
 from .phonon_modes import PhononModes
-from .project_velocities import project_velocities
+from .project_velocities import _project_velocities
 from ..core.structures import Atoms, Trajectory
 
 logger = getLogger("isse.phonon_temperatures")
@@ -61,10 +61,11 @@ def calculate_temperature(
           ``(nqpoints, 3)``.
         - ``"mode_temperatures"``: modal kinetic temperatures, shape
           ``(nqpoints, nmodes)``.
-        - ``"mean_mode_temperature"``: for complete mode lists, excludes the
-          first three modes at Gamma (legacy acoustic-first assumption). For
-          partial mode lists, includes all supplied modes because acoustic
-          identities are unknown, and logs a warning when Gamma is present.
+        - ``"mean_mode_temperature"``: for a complete supercell basis, the
+          mean internal kinetic temperature after subtracting the mass-weighted
+          center-of-mass velocity in each frame, with ``3*N - 3`` degrees of
+          freedom. For a partial basis, the mean of all supplied modal
+          temperatures. NaN for a single atom.
         - ``"selected_mode_temperatures"``: instantaneous modal
           temperature time series at ``selected_iqs``, shape
           ``(nframes, nselected, nmodes)``. Present only if
@@ -79,38 +80,45 @@ def calculate_temperature(
     if selected_iqs is not None and isinstance(modes, PhononModes):
         selection = _normalize_selected_iqs(selected_iqs, len(modes.qpoints))
 
-    qpoints, qdot2, atomic_norms, parseval_errors = project_velocities(
+    ndof = 3 * len(reference_atoms) - 3
+    internal_norm_batches: list[NDArray[np.float64]] = []
+
+    def collect_internal_norms(vectors: NDArray[np.float64], masses: NDArray[np.float64]) -> None:
+        weights = masses / masses.max()
+        weights /= weights.sum()
+        # Work relative to the first atom before evaluating the mass-weighted
+        # center. This cancels a common velocity without subtracting large norms.
+        internal = vectors - vectors[:, :1, :]
+        internal -= np.einsum("a,faj->fj", weights, internal)[:, None, :]
+        norms = np.einsum("a,faj,faj->f", masses, internal, internal)
+        if not np.isfinite(norms).all():
+            raise RuntimeError("Non-finite internal velocity norms")
+        internal_norm_batches.append(norms)
+
+    qpoints, qdot2, atomic_norms, parseval_errors = _project_velocities(
         trajectory,
         reference_atoms,
         modes,
         batch_size=batch_size,
         parseval_tolerance=parseval_tolerance,
+        observe_complete_batch=collect_internal_norms if ndof > 0 else None,
     )
-
-    natoms = len(reference_atoms)
 
     mean_qdot2 = qdot2.mean(axis=0)
     mode_temperatures = mean_qdot2 * AMU_A2_FS2_TO_EV / KB_EV_K
 
-    thermal_mask = np.ones_like(mode_temperatures, dtype=bool)
-    gamma = np.all(np.isclose(qpoints, np.rint(qpoints), atol=1e-8), axis=1)
-    complete_mode_set = qdot2.shape[2] == 3 * len(modes.primitive)
-    # Only complete mode lists retain the legacy acoustic-first assumption.
-    # A partial list has no source mode indices: its first entries may be optical.
-    if complete_mode_set:
-        thermal_mask[gamma, :3] = False
-    elif np.any(gamma):
-        logger.warning(
-            "Partial Gamma mode set: acoustic mode identities are unknown; "
-            "retaining all supplied modes in mean_mode_temperature."
-        )
-    mean_mode_temperature = (
-        float(mode_temperatures[thermal_mask].mean())
-        if thermal_mask.any()
-        else float("nan")
-    )
+    if ndof <= 0:
+        mean_mode_temperature = float("nan")
+    elif internal_norm_batches:
+        mean_internal_norm = np.concatenate(internal_norm_batches).mean()
+        mean_mode_temperature = float(mean_internal_norm * AMU_A2_FS2_TO_EV / (ndof * KB_EV_K))
+    else:
+        if np.any(np.all(np.isclose(qpoints, np.rint(qpoints), atol=1e-8), axis=1)):
+            logger.warning(
+                "Partial Gamma mode set: retaining all supplied modes in mean_mode_temperature."
+            )
+        mean_mode_temperature = float(mode_temperatures.mean())
 
-    ndof = 3 * natoms - 3
     reconstructed_temperature = (
         float(mean_qdot2.sum() * AMU_A2_FS2_TO_EV / (ndof * KB_EV_K))
         if ndof > 0

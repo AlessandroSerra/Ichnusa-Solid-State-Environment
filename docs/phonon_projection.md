@@ -192,16 +192,28 @@ Half the squared modal velocity, multiplied by `AMU_A2_FS2_TO_EV`, is a modal
 projection alone does not compute normal coordinates or potential energies.
 Displacement projection, described below, returns normal coordinates but does
 not compute energies automatically. `calculate_temperature` also
-accepts `modes=` with the same Parseval controls. It converts
-mean squared velocities to kinetic-equivalent temperatures; a partial basis
-must not be interpreted as a reconstructed system temperature. Its thermal
-average retains the legacy acoustic-first assumption **only for complete
-per-q mode lists** (`3*nprim` modes), excluding the first three entries at
-Gamma. For arbitrary partial mode lists, original acoustic-mode identities
-are unavailable: all supplied modes are retained in `mean_mode_temperature`,
-with a warning if Gamma is present. This avoids silently removing optical
-modes. That partial-set mean is a kinetic-equivalent average of the selected
-modes, not an acoustic-filtered or reconstructed system temperature.
+accepts `modes=` with the same Parseval controls. Individual modal temperatures
+use the original projected velocities, with no center-of-mass subtraction.
+
+For a complete supercell basis (all commensurate, mutually orthogonal
+q-points and all `3*nprim` modes per q-point), `mean_mode_temperature` is the
+internal kinetic temperature:
+
+$$
+\mathbf{v}_{\mathrm{CM}} = \frac{\sum_i m_i\mathbf{v}_i}{\sum_i m_i},
+\qquad
+T_{\mathrm{int}} = \frac{\mathrm{AMU\_A2\_FS2\_TO\_EV}}{(3N-3)\,k_B}
+\left\langle \sum_i m_i\lVert\mathbf{v}_i-\mathbf{v}_{\mathrm{CM}}\rVert^2
+\right\rangle_{\mathrm{frames}}.
+$$
+
+Here masses are in amu, velocities in Å/fs, and `KB_EV_K` is in eV/K.
+The center of mass is calculated per frame using the same masses as the
+projection. This removes rigid translation without assuming a mode order
+or identifying particular eigenvectors at Γ. Completeness is checked even
+with `parseval_tolerance=None`. For a partial basis,
+`mean_mode_temperature` instead averages all supplied modal temperatures;
+it is not a system temperature.
 
 Pass `selected_iqs` as a one-dimensional sequence or array of integer
 q-point indices to return instantaneous modal temperatures for that selection.
@@ -213,9 +225,8 @@ The logged temperature diagnostic uses $3N-3$ degrees of freedom for $N$
 atoms. It represents an internal kinetic temperature only if the summed
 modal energy has no center-of-mass contribution. With a single atom there
 are no internal degrees of freedom, so the diagnostic is undefined. The
-modal kinetic-equivalent temperatures are still returned; for a complete
-single-atom Gamma basis, `mean_mode_temperature` is NaN because the thermal
-mode selection is empty.
+modal kinetic-equivalent temperatures are still returned, but
+`mean_mode_temperature` is NaN because there are no internal degrees of freedom.
 
 The eigenvector's arbitrary global phase changes individual complex modal
 velocities. Fix the eigenbasis across frames/runs when analyzing coherence.

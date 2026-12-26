@@ -185,6 +185,21 @@ def _project_batch_numba(
     return squared_moduli, atomic_norms, modal_values
 
 
+def _complete_basis_error(qpoints, nmodes, nprim, ncells, translations, transform) -> str | None:
+    """Return the reason a supplied basis cannot represent the full supercell."""
+    if nmodes != 3 * nprim or len(qpoints) != ncells:
+        return "Incomplete basis: pass parseval_tolerance=None for partial projections"
+    phases = np.exp(-2j * np.pi * (qpoints @ translations.T))
+    if not np.allclose(
+        phases @ phases.conj().T / ncells, np.eye(ncells), atol=1e-6, rtol=0
+    ):
+        return "q-points are not an orthogonal complete supercell basis"
+    supercell_qpoints = qpoints @ transform.T
+    if not np.allclose(supercell_qpoints, np.rint(supercell_qpoints), atol=1e-6, rtol=0):
+        return "q-points are not commensurate with the reference supercell"
+    return None
+
+
 def _project_vectors(
     trajectory: Trajectory,
     reference_atoms: Atoms,
@@ -194,13 +209,16 @@ def _project_vectors(
     *,
     vector_batches: Callable[[Iterator[Atoms]], Iterator[NDArray[np.float64]]],
     return_complex: bool = False,
+    observe_complete_batch: Callable[[NDArray[np.float64], NDArray[np.float64]], None] | None = None,
 ) -> tuple:
     """Map, prepare coefficients, and project caller-supplied vector batches.
 
     The caller turns a validated frame iterator into finite contiguous float64
     vector batches of shape (batch_frames, natoms, 3) in reference order.
     The engine reads each frame once and validates shared frame metadata but
-    does not read frame velocities, positions, or image fields.
+    does not read frame velocities, positions, or image fields. A complete-batch
+    observer receives the validated vectors and resolved projection masses only
+    if the basis is complete, independently of the Parseval tolerance.
     """
     if not isinstance(modes, PhononModes):
         raise TypeError("modes must be PhononModes")
@@ -280,26 +298,15 @@ def _project_vectors(
         masses, primitive.masses[basis_indices], atol=1e-6, rtol=1e-6
     ):
         raise ValueError("Mapped masses differ from the phonon primitive masses")
-    if parseval_tolerance is not None:
-        if eigenvectors.shape[1] != 3 * len(primitive) or len(qpoints) != ncells:
-            raise ValueError(
-                "Incomplete basis: pass parseval_tolerance=None for partial projections"
-            )
-        phases = np.exp(
-            -2j * np.pi * (qpoints @ translations[basis_indices == 0].T)
+    if parseval_tolerance is not None or observe_complete_batch is not None:
+        basis_error = _complete_basis_error(
+            qpoints, eigenvectors.shape[1], len(primitive), ncells,
+            translations[basis_indices == 0], transform,
         )
-        if not np.allclose(
-            phases @ phases.conj().T / ncells, np.eye(ncells), atol=1e-6, rtol=0
-        ):
-            raise ValueError(
-                "q-points are not an orthogonal complete supercell basis"
-            )
-        if not np.allclose(
-            qpoints @ transform.T, np.rint(qpoints @ transform.T), atol=1e-6, rtol=0
-        ):
-            raise ValueError(
-                "q-points are not commensurate with the reference supercell"
-            )
+        if basis_error is not None:
+            if parseval_tolerance is not None:
+                raise ValueError(basis_error)
+            observe_complete_batch = None
     logger.info(
         f"Successfully mapped atoms to primitive cell with {np.max(mapping_residuals):.2e} A max residual."
     )
@@ -332,6 +339,8 @@ def _project_vectors(
                 "Parseval error exceeds tolerance: "
                 f"max={max_error:.6e} > {parseval_tolerance:.6e}."
             )
+        if observe_complete_batch is not None:
+            observe_complete_batch(vectors, masses)
         squared_modulus_batches.append(squared_moduli)
         atomic_norm_batches.append(atomic_norms)
         parseval_error_batches.append(errors)
