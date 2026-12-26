@@ -97,6 +97,39 @@ def test_equivalence_rejects_different_atom_counts(tmp_path, original):
     assert run_equivalence_tests(original, path, "extxyz") is False
 
 
+def test_replication_preserves_per_atom_array_order_and_global_metadata():
+    tensors = np.array([[[1, 2]], [[3, 4]]], dtype=np.int16)
+    metadata = {"labels": ["not", "per-atom", "data"]}
+    original = Atoms(
+        ["Si", "O"], 10. * np.eye(3), [[1., 1., 1.], [2., 2., 2.]],
+        arrays={
+            "id": np.array([5, 2]), "custom": tensors,
+            "groups": np.array([3, 8], dtype=np.int64), "type": np.array([2, 1]),
+        },
+        info=metadata,
+    )
+    result = _replicate_atoms(original, (2, 1, 2))
+    shifts = np.array([[0, 0, 0], [0, 0, 10], [10, 0, 0], [10, 0, 10]])
+    np.testing.assert_allclose(
+        result.positions, (original.positions[None] + shifts[:, None]).reshape(-1, 3),
+        rtol=0., atol=4e-15,
+    )
+    assert result.symbols == ["Si", "O"] * 4
+    np.testing.assert_array_equal(result.arrays["id"], np.arange(1, 9, dtype=np.int64), strict=True)
+    np.testing.assert_array_equal(result.arrays["groups"], [3, 8] * 4)
+    np.testing.assert_array_equal(result.arrays["type"], [2, 1] * 4)
+    np.testing.assert_array_equal(result.arrays["custom"], np.concatenate([tensors] * 4), strict=True)
+    assert result.info is not metadata
+    assert result.info["labels"] is metadata["labels"]
+
+
+@pytest.mark.parametrize("value", [np.array(1), [1, 2, 3], np.ones((2, 2))])
+def test_replication_rejects_invalid_per_atom_array(original, value):
+    original.arrays["custom"] = value
+    with pytest.raises(ValueError, match=r"'custom'.*NumPy array.*3"):
+        _replicate_atoms(original, (2, 1, 1))
+
+
 @pytest.fixture
 def slab_xyz(tmp_path):
     path = tmp_path / "slab.xyz"

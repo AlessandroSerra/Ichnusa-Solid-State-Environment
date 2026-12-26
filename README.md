@@ -262,8 +262,11 @@ Main fields:
 - `masses`: optional `(n_atoms,)` array in amu.
 - `forces`: optional `(n_atoms, 3)` array in eV/Å.
 - `arrays`: extra per-atom arrays such as `id`, `type`, or `groups`.
-- `info`: frame/configuration metadata such as `time` (physical time in fs),
-  `timestep` (LAMMPS step counter), or the POSCAR header.
+  Replication requires NumPy arrays with one row per atom, preserving dtype
+  and trailing dimensions, except that `id` is regenerated.
+- `info`: global frame/configuration metadata such as `time` (physical time
+  in fs), `timestep` (LAMMPS step counter), or the POSCAR header. Replication
+  copies this dictionary shallowly without transforming its values.
 
 Cell convention:
 

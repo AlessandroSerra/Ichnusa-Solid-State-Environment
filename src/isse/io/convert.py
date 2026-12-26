@@ -69,6 +69,10 @@ def convert(
         Optional ``(nx, ny, nz)`` supercell replication applied to every
         written frame. Replication preserves the input periodicity and wraps
         positions only along periodic lattice directions before writing.
+        Per-atom entries in ``Atoms.arrays`` must be NumPy arrays with one
+        row per atom; they are repeated in position order, except ``id``,
+        which is regenerated. Global metadata in ``Atoms.info`` is copied
+        shallowly without transforming its values.
     fractional : bool, optional
         Write fractional/scaled coordinates when supported. For POSCAR this
         writes Direct coordinates; for LAMMPS dump this writes ``xs ys zs``.
@@ -301,6 +305,17 @@ def _replicate_atoms(atoms: Atoms, replicate: tuple[int, int, int]) -> Atoms:
     )
     nrep = len(shifts)
     natoms = len(atoms)
+    new_arrays = {}
+    for name, values in atoms.arrays.items():
+        if name == "id":
+            continue
+        if not isinstance(values, np.ndarray) or values.ndim == 0 or values.shape[0] != natoms:
+            raise ValueError(
+                f"Atoms.arrays[{name!r}] must be a NumPy array with first dimension {natoms}"
+            )
+        new_arrays[name] = np.tile(values, (nrep,) + (1,) * (values.ndim - 1))
+    new_arrays["id"] = np.arange(1, natoms * nrep + 1, dtype=np.int64)
+
     new_cell = atoms.cell.copy()
     new_cell[0] *= nx
     new_cell[1] *= ny
@@ -320,13 +335,6 @@ def _replicate_atoms(atoms: Atoms, replicate: tuple[int, int, int]) -> Atoms:
         if new_unwrapped_positions is not None:
             assert atoms.unwrapped_positions is not None
             new_unwrapped_positions[start:stop] = atoms.unwrapped_positions + cartesian_shift
-
-    new_arrays = {
-        name: np.tile(values, (nrep,) + (1,) * (values.ndim - 1))
-        for name, values in atoms.arrays.items()
-        if name != "id"
-    }
-    new_arrays["id"] = np.arange(1, natoms * nrep + 1, dtype=np.int64)
 
     pbc = None if atoms.pbc is None else list(atoms.pbc)
     return Atoms(
