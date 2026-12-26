@@ -417,8 +417,8 @@ Python sources under `src/isse` are grouped by domain:
 - `core/` contains atomistic data structures, constants, and unit conversions.
 - `analysis/` contains trajectory observables such as MSD, RDF, and spectral analysis.
 - `phonons/` contains phonon modes, projections, and mode temperatures.
-- `io/` contains format readers, writers, and conversion. The Extended XYZ backends
-  live in `io/extxyz/`.
+- `io/` contains format readers, writers, and conversion, including the
+  Python Extended XYZ modules `io/read_extxyz.py` and `io/write_extxyz.py`.
 - `helpers/` contains geometry, symmetry, and projection utilities.
 
 The native Extended XYZ parser lives in `cpp/io/extxyz/`.

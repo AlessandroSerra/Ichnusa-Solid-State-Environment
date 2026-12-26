@@ -285,10 +285,11 @@ Choose one explicit `position_mode`, consistently across all frames:
 
 - **`"minimum_image"` (default):** difference `frame.positions - reference.positions`,
   minimum-imaged with the **supercell**, not the primitive cell. Handles wrapped
-  boundary crossings for small vibrational excursions. Assumes each atom stays
-  within half the supercell in fractional coordinates of its reference image.
-  There is no temporal unwrapping. The existing fractional-rounding MIC helper
-  is approximate for strongly skewed/non-reduced cells.
+  boundary crossings for small vibrational excursions. The MIC kernel uses a
+  Minkowski-reduced supercell and searches neighboring lattice images for the
+  shortest Cartesian displacement. This mode is appropriate when that image
+  is the intended one relative to the reference; it does not track diffusion
+  or perform temporal unwrapping.
 - **`"unwrapped"`:** require `frame.unwrapped_positions` for every frame. Subtract
   `reference.unwrapped_positions` if supplied, otherwise `reference.positions`.
   No MIC is applied. The caller must align the trajectory's unwrapped origin

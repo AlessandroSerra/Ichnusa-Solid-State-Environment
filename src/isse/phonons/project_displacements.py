@@ -110,10 +110,10 @@ def project_displacements(
 
         - ``minimum_image`` (default): minimum-image difference of positions
           from reference positions, using the reference supercell, not the
-          primitive cell. Assumes excursions smaller than half the supercell
-          in fractional coordinates. No temporal unwrapping is performed.
-          The existing fractional-rounding helper is approximate for strongly
-          skewed/non-reduced cells.
+          primitive cell. The MIC kernel searches neighboring lattice images
+          after Minkowski reduction. Use this mode only when the intended
+          displacement is the shortest Cartesian image relative to the
+          reference. No temporal unwrapping is performed.
         - ``unwrapped``: require frame.unwrapped_positions and subtract
           reference.unwrapped_positions if available, otherwise reference.positions.
           The caller must ensure consistent image origins; no wrapping or

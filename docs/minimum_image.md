@@ -1,12 +1,13 @@
 # Minimum-image geometry
 
 The minimum-image convention (MIC) selects the shortest Cartesian displacement
-between a particle and the periodic images of another particle. This module
-assumes periodicity along all three lattice vectors.
+between a particle and the periodic images of another particle. The MIC
+functions assume periodicity along all three lattice vectors.
 
 ## Python interface
 
-The two entry points are in [`isse.helpers.geometry`](../src/isse/helpers/geometry.py).
+The pairwise MIC entry points are in
+[`isse.helpers.geometry`](../src/isse/helpers/geometry.py).
 
 ```python
 from isse.helpers.geometry import pairwise_displacements_mic, pairwise_distances_mic
@@ -18,10 +19,8 @@ vectors, reduced_cell = pairwise_displacements_mic(
 ```
 
 - `positions` contains finite Cartesian coordinates with shape `(N, 3)`.
-  Providing finite positions is the caller's responsibility. The geometry
-  functions check the shape. Workflows using a parser can validate coordinates
-  at that boundary, and callers constructing arrays directly must satisfy the
-  same precondition.
+  The MIC wrappers validate both shape and finiteness before calling the
+  native kernel.
 - `cell` has shape `(3, 3)`, stores lattice vectors by row, and must be finite
   and numerically full rank. Cartesian and fractional coordinates satisfy
   `cartesian = fractional @ cell`.
@@ -34,9 +33,16 @@ vectors, reduced_cell = pairwise_displacements_mic(
   its result and the reduced basis used for the calculation.
 
 Both results use quadratic storage in the number of particles. The vector
-array contains three times as many elements as the distance matrix. The phonon
-projections use `minimum_image_displacements` in
-[`isse.helpers.geometry`](../src/isse/helpers/geometry.py) instead of building a pairwise matrix.
+array contains three times as many elements as the distance matrix. To avoid
+building a pairwise matrix, use `minimum_image_displacements` for vectors of
+shape `(..., 3)`, or `minimum_image_distances` for their lengths.
+
+The module also provides `get_scaled_positions` for Cartesian-to-fractional
+conversion, `wrap_positions` to wrap fractional components into the primary
+cell (optionally on selected periodic axes), and `unwrap_trajectory` to
+reconstruct consecutive wrapped frames by tracking lattice images. Wrapping
+a position into the primary cell is not the same as finding a minimum image
+of a displacement.
 
 ## Image selection
 
