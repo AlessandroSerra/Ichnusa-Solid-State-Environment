@@ -38,8 +38,8 @@ def read_extxyz(filename: str | Path) -> Trajectory:
     ``pbc`` must contain three booleans. The accepted spellings are ``T``,
     ``true``, ``True``, ``TRUE`` and ``F``, ``false``, ``False``, ``FALSE``.
     A ``group:I:1`` column is exposed through ``Atoms.arrays["groups"]`` as
-    an ``int64`` array. Group IDs must be non-negative and fit the native
-    parser's ``int`` range.
+    an ``int64`` array. Group IDs must be non-negative and fit in a signed
+    64-bit integer.
 
     Parameters
     ----------

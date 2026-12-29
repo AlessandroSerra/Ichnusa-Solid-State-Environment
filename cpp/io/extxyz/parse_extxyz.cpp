@@ -2,15 +2,18 @@
 #include <array>
 #include <cctype>
 #include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <fstream>
 #include <ios>
 #include <istream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "../common/file_io.hpp"
@@ -24,7 +27,7 @@ namespace file_io = isse::io::file_io;
 
 namespace {
 
-int parse_atom_count(std::string_view line) {
+std::int64_t parse_atom_count(std::string_view line) {
   return parsing::parse_positive_int(parsing::trim_left(line));
 }
 
@@ -47,8 +50,14 @@ PropertiesLayout parse_properties(const std::string &properties) {
 
     char type = splits[i + 1][0];
 
-    std::size_t n_cols =
-        static_cast<std::size_t>(parsing::parse_positive_int(splits[i + 2]));
+    const auto width = parsing::parse_positive_int(splits[i + 2]);
+    if (!std::in_range<std::size_t>(width)) {
+      throw std::overflow_error("ExtXYZ property column count is too large");
+    }
+    const auto n_cols = static_cast<std::size_t>(width);
+    if (n_cols > std::numeric_limits<std::size_t>::max() - layout.n_columns) {
+      throw std::overflow_error("ExtXYZ property column count is too large");
+    }
 
     Property property_map = {type, n_cols, layout.n_columns};
 
@@ -158,7 +167,8 @@ parse_header(const std::string &header) {
   return fields;
 }
 
-FrameHeader parse_frame_header(int n_atoms, const std::string &header) {
+FrameHeader parse_frame_header(std::int64_t n_atoms,
+                               const std::string &header) {
   if (n_atoms <= 0) {
     throw std::invalid_argument("Number of atoms cannot be zero or negative");
   }
@@ -228,7 +238,7 @@ FrameData read_frame(std::istream &file, std::streampos offset) {
     throw std::invalid_argument("Unable to read atom count");
   }
 
-  const int n_atoms = parse_atom_count(line);
+  const std::int64_t n_atoms = parse_atom_count(line);
 
   if (!std::getline(file, line)) {
     if (file.bad() || !file.eof()) {
@@ -241,16 +251,24 @@ FrameData read_frame(std::istream &file, std::streampos offset) {
   FrameData frame;
   frame.header = parse_frame_header(n_atoms, line);
 
-  const std::size_t n = static_cast<std::size_t>(n_atoms);
+  if (!std::in_range<std::size_t>(n_atoms)) {
+    throw std::overflow_error("ExtXYZ atom count is too large");
+  }
+  const auto n = static_cast<std::size_t>(n_atoms);
+  if (n > frame.symbols.max_size() || n > frame.positions.max_size() / 3) {
+    throw std::overflow_error("ExtXYZ atom count is too large");
+  }
+  const std::size_t n_columns = frame.header.layout.n_columns;
+  if (n_columns > std::vector<std::string_view>().max_size()) {
+    throw std::overflow_error("ExtXYZ property column count is too large");
+  }
 
   frame.symbols.resize(n);
   frame.positions.resize(3 * n);
 
   const auto &properties = frame.header.layout.properties;
-
   const std::size_t species_col = properties.at("species").column;
   const std::size_t pos_col = properties.at("pos").column;
-  const std::size_t n_columns = frame.header.layout.n_columns;
 
   const bool has_velocities = properties.count("vel") != 0;
   std::size_t vel_col = 0;
@@ -411,7 +429,7 @@ TrajectoryIndex index_frames(const std::string &filename) {
           "Blank lines are only allowed at the end of an ExtXYZ file");
     }
 
-    const int n_atoms = parse_atom_count(line);
+    const std::int64_t n_atoms = parse_atom_count(line);
 
     if (std::getline(file, line)) {
       const auto fields = parse_header(line);
@@ -429,7 +447,7 @@ TrajectoryIndex index_frames(const std::string &filename) {
       throw std::invalid_argument("Unable to read line inside file");
     }
 
-    for (int i = 0; i < n_atoms; ++i) {
+    for (std::int64_t i = 0; i < n_atoms; ++i) {
       if (!std::getline(file, line)) {
         if (file.bad() || !file.eof()) {
           throw std::ios_base::failure("Unable to read ExtXYZ file");

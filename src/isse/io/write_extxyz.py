@@ -7,8 +7,7 @@ import numpy as np
 from ..core.structures import Atoms, Trajectory
 from ._time import parse_physical_time
 
-_MAX_GROUP_ID = np.iinfo(np.intc).max
-
+_MAX_GROUP_ID = np.iinfo(np.int64).max
 
 def write_extxyz(
     filename: str | Path,
@@ -30,7 +29,7 @@ def write_extxyz(
         written when present. If ``pbc`` is ``None``, the field is omitted;
         ISSE reads an omitted field as fully periodic. If present, ``groups``
         must be an integer array of shape ``(n_atoms,)`` containing non-negative
-        IDs within the native reader's ``int`` range. The reader returns them
+        IDs within the signed 64-bit range. The reader returns them
         as ``int64``. ``info["time"]``, when present, must be a finite real
         number or a numeric string in fs, not a boolean. If omitted, the
         zero-based frame index is written as ``Time`` for compatibility.
@@ -61,7 +60,9 @@ def write_extxyz(
             if "groups" in atoms.arrays:
                 groups = np.asarray(atoms.arrays["groups"])
                 if groups.shape != (len(atoms),):
-                    raise ValueError(f"Frame {iframe} groups must have shape (n_atoms,)")
+                    raise ValueError(
+                        f"Frame {iframe} groups must have shape (n_atoms,)"
+                    )
                 if groups.dtype.kind not in ("i", "u"):
                     raise ValueError(f"Frame {iframe} groups must have an integer dtype")
                 if np.any(groups < 0) or np.any(groups > _MAX_GROUP_ID):
@@ -76,7 +77,9 @@ def write_extxyz(
                 else str(iframe)
             )
             lattice = " ".join(f"{value:.16g}" for value in atoms.cell.reshape(-1))
-            header = f'Lattice="{lattice}" Properties={":".join(properties)} Time={time}'
+            header = (
+                f'Lattice="{lattice}" Properties={":".join(properties)} Time={time}'
+            )
             if atoms.pbc is not None:
                 flags = " ".join("T" if periodic else "F" for periodic in atoms.pbc)
                 header += f' pbc="{flags}"'

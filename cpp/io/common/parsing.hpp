@@ -4,6 +4,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <fast_float/fast_float.h>
 #include <stdexcept>
 #include <string>
@@ -14,11 +15,21 @@
 namespace isse::io::parsing {
 
 inline std::string_view trim_left(std::string_view sv) noexcept {
-  while (!sv.empty() &&
-         std::isspace(static_cast<unsigned char>(sv.front()))) {
+  while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.front()))) {
     sv.remove_prefix(1);
   }
   return sv;
+}
+
+inline std::string_view trim_right(std::string_view sv) noexcept {
+  while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.back()))) {
+    sv.remove_suffix(1);
+  }
+  return sv;
+}
+
+inline std::string_view trim(std::string_view sv) noexcept {
+  return trim_right(trim_left(sv));
 }
 
 inline bool is_blank(std::string_view sv) noexcept {
@@ -104,12 +115,12 @@ inline bool string_to_bool(std::string_view str) {
   }
 }
 
-inline int parse_non_negative_int(std::string_view str) {
+inline std::int64_t parse_non_negative_int(std::string_view str) {
   if (str.empty()) {
     throw std::invalid_argument("Empty integer field");
   }
 
-  int converted;
+  std::int64_t converted;
 
   const auto result =
       std::from_chars(str.data(), str.data() + str.size(), converted);
@@ -137,8 +148,8 @@ inline int parse_non_negative_int(std::string_view str) {
   return converted;
 }
 
-inline int parse_positive_int(std::string_view str) {
-  const int value = parse_non_negative_int(str);
+inline std::int64_t parse_positive_int(std::string_view str) {
+  const std::int64_t value = parse_non_negative_int(str);
 
   if (value == 0) {
     throw std::invalid_argument("Expected a positive integer");
