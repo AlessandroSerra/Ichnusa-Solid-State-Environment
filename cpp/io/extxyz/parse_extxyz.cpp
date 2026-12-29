@@ -1,41 +1,28 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
-#include <cerrno>
 #include <cstddef>
 #include <exception>
-#include <filesystem>
 #include <fstream>
 #include <ios>
 #include <istream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <thread>
 #include <unordered_map>
 #include <vector>
 
+#include "../common/file_io.hpp"
 #include "../common/parsing.hpp"
 #include "parse_extxyz.hpp"
 
 namespace isse::io::extxyz {
 
 namespace parsing = isse::io::parsing;
+namespace file_io = isse::io::file_io;
 
 namespace {
-
-std::ifstream open_extxyz_file(const std::string &filename) {
-  errno = 0;
-  std::ifstream file(filename, std::ios::binary);
-  const int error = errno;
-  if (!file.is_open()) {
-    throw std::filesystem::filesystem_error(
-        "Unable to open ExtXYZ file", filename,
-        std::error_code(error != 0 ? error : EIO, std::generic_category()));
-  }
-  return file;
-}
 
 int parse_atom_count(std::string_view line) {
   return parsing::parse_positive_int(parsing::trim_left(line));
@@ -407,7 +394,7 @@ FrameData read_frame(std::istream &file, std::streampos offset) {
 } // namespace
 
 TrajectoryIndex index_frames(const std::string &filename) {
-  auto file = open_extxyz_file(filename);
+  auto file = file_io::open_input_file(filename);
 
   TrajectoryIndex traj_idx;
   std::string line;
@@ -468,7 +455,7 @@ TrajectoryIndex index_frames(const std::string &filename) {
 }
 
 FrameData read_frame(const std::string &filename, std::streampos offset) {
-  auto file = open_extxyz_file(filename);
+  auto file = file_io::open_input_file(filename);
   return read_frame(file, offset);
 }
 
@@ -491,7 +478,7 @@ std::vector<FrameData> read_frames(const std::string &filename,
   std::vector<FrameData> frames(n_frames);
 
   if (n_threads == 1) {
-    auto file = open_extxyz_file(filename);
+    auto file = file_io::open_input_file(filename);
 
     for (std::size_t i = 0; i < n_frames; ++i) {
       frames[i] = read_frame(file, offsets[i]);
@@ -516,7 +503,7 @@ std::vector<FrameData> read_frames(const std::string &filename,
 
     auto job = [i, begin, end, &frames, &offsets, &filename, &errors]() {
       try {
-        auto file = open_extxyz_file(filename);
+        auto file = file_io::open_input_file(filename);
 
         for (std::size_t j = begin; j < end; ++j) {
           frames[j] = read_frame(file, offsets[j]);
