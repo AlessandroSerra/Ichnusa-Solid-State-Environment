@@ -1,16 +1,13 @@
 #include <algorithm>
 #include <array>
-#include <cerrno>
 #include <cctype>
-#include <charconv>
-#include <cmath>
+#include <cerrno>
+#include <cstddef>
 #include <exception>
-#include <fast_float/fast_float.h>
 #include <filesystem>
 #include <fstream>
-#include <iosfwd>
-#include <optional>
-#include <sstream>
+#include <ios>
+#include <istream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -19,9 +16,12 @@
 #include <unordered_map>
 #include <vector>
 
+#include "../common/parsing.hpp"
 #include "parse_extxyz.hpp"
 
 namespace isse::io::extxyz {
+
+namespace parsing = isse::io::parsing;
 
 namespace {
 
@@ -37,136 +37,12 @@ std::ifstream open_extxyz_file(const std::string &filename) {
   return file;
 }
 
-std::vector<std::string> split(const std::string &str, char delimiter) {
-  std::istringstream stream(str);
-  std::vector<std::string> values;
-  std::string token;
-
-  while (std::getline(stream, token, delimiter)) {
-    values.push_back(token);
-  }
-
-  if (values.empty() || str.back() == delimiter) {
-    throw std::invalid_argument("Empty or incomplete delimited field");
-  }
-
-  return values;
-}
-
-int parse_non_negative_int(std::string_view str) {
-  if (str.empty()) {
-    throw std::invalid_argument("Empty integer field");
-  }
-
-  int converted;
-
-  const auto result =
-      std::from_chars(str.data(), str.data() + str.size(), converted);
-
-  if (result.ec == std::errc::result_out_of_range) {
-    throw std::overflow_error("Integer field outside representable range");
-  }
-
-  if (result.ec != std::errc{}) {
-    throw std::invalid_argument("Invalid integer field");
-  }
-
-  const auto parsed = static_cast<std::size_t>(result.ptr - str.data());
-
-  for (std::size_t i = parsed; i < str.size(); ++i) {
-    if (!std::isspace(static_cast<unsigned char>(str[i]))) {
-      throw std::invalid_argument("Unexpected character(s) in integer field");
-    }
-  }
-
-  if (converted < 0) {
-    throw std::invalid_argument("Expected a non negative integer");
-  }
-
-  return converted;
-}
-
-int parse_positive_int(std::string_view str) {
-  const int value = parse_non_negative_int(str);
-
-  if (value == 0) {
-    throw std::invalid_argument("Expected a positive integer");
-  }
-
-  return value;
-}
-
 int parse_atom_count(std::string_view line) {
-  while (!line.empty() &&
-         std::isspace(static_cast<unsigned char>(line.front()))) {
-    line.remove_prefix(1);
-  }
-  return parse_positive_int(line);
-}
-
-double string_to_double(std::string_view str) {
-  if (str.empty()) {
-    throw std::invalid_argument("Empty floating-point field");
-  }
-
-  double converted;
-
-  const auto result =
-      fast_float::from_chars(str.data(), str.data() + str.size(), converted);
-
-  if (result.ec == std::errc::result_out_of_range) {
-    throw std::overflow_error(
-        "Floating-point field outside representable range");
-  }
-
-  if (result.ec != std::errc{} || result.ptr != str.data() + str.size()) {
-    throw std::invalid_argument("Invalid floating-point field");
-  }
-  if (!std::isfinite(converted)) {
-    throw std::invalid_argument("Non-finite floating-point field");
-  }
-
-  return converted;
-}
-
-bool string_to_bool(std::string_view str) {
-  if (str.empty()) {
-    throw std::invalid_argument("Empty boolean field");
-  }
-  if (str == "T" || str == "true" || str == "True" || str == "TRUE") {
-    return true;
-  } else if (str == "F" || str == "false" || str == "False" || str == "FALSE") {
-    return false;
-  } else {
-    throw std::invalid_argument("Invalid character in PBC field");
-  }
-}
-
-std::string_view next_token(std::string_view &remaining) {
-  while (!remaining.empty() &&
-         std::isspace(static_cast<unsigned char>(remaining.front()))) {
-    remaining.remove_prefix(1);
-  }
-
-  if (remaining.empty()) {
-    return {};
-  }
-
-  std::size_t len = 0;
-
-  while (len < remaining.size() &&
-         !std::isspace(static_cast<unsigned char>(remaining[len]))) {
-    ++len;
-  }
-
-  const auto token = remaining.substr(0, len);
-  remaining.remove_prefix(len);
-
-  return token;
+  return parsing::parse_positive_int(parsing::trim_left(line));
 }
 
 PropertiesLayout parse_properties(const std::string &properties) {
-  std::vector<std::string> splits = split(properties, ':');
+  std::vector<std::string> splits = parsing::split(properties, ':');
   PropertiesLayout layout;
 
   if (splits.size() % 3 != 0) {
@@ -185,7 +61,7 @@ PropertiesLayout parse_properties(const std::string &properties) {
     char type = splits[i + 1][0];
 
     std::size_t n_cols =
-        static_cast<std::size_t>(parse_positive_int(splits[i + 2]));
+        static_cast<std::size_t>(parsing::parse_positive_int(splits[i + 2]));
 
     Property property_map = {type, n_cols, layout.n_columns};
 
@@ -223,7 +99,8 @@ std::vector<std::string> tokenize_header(const std::string &header) {
       }
       closed_legacy_array = false;
     } else if (closed_legacy_array) {
-      throw std::invalid_argument("Expected whitespace after legacy array in ExtXYZ header");
+      throw std::invalid_argument(
+          "Expected whitespace after legacy array in ExtXYZ header");
     } else if (s == '"') {
       closing = '"';
     } else if ((s == '\'' || s == '{') && token.size() > 1 &&
@@ -251,9 +128,9 @@ std::array<bool, 3> parse_pbc(std::string_view pbc) {
   std::array<bool, 3> pbc_values;
 
   for (auto &v : pbc_values) {
-    v = string_to_bool(next_token(pbc));
+    v = parsing::string_to_bool(parsing::next_token(pbc));
   }
-  if (!next_token(pbc).empty()) {
+  if (!parsing::next_token(pbc).empty()) {
     throw std::invalid_argument("Unexpected values in PBC field");
   }
   return pbc_values;
@@ -263,10 +140,10 @@ std::array<double, 9> parse_lattice(std::string_view lattice) {
   std::array<double, 9> cell;
 
   for (auto &v : cell) {
-    v = string_to_double(next_token(lattice));
+    v = parsing::string_to_double(parsing::next_token(lattice));
   }
 
-  if (!next_token(lattice).empty()) {
+  if (!parsing::next_token(lattice).empty()) {
     throw std::invalid_argument("Unexpected values in Lattice field");
   }
 
@@ -334,7 +211,7 @@ FrameHeader parse_frame_header(int n_atoms, const std::string &header) {
   }
 
   if (fields.count("Time") != 0) {
-    frame.timestep = string_to_double(fields.at("Time"));
+    frame.timestep = parsing::string_to_double(fields.at("Time"));
   }
   if (fields.count("pbc") != 0) {
     frame.pbc = parse_pbc(fields.at("pbc"));
@@ -474,14 +351,14 @@ FrameData read_frame(std::istream &file, std::streampos offset) {
     std::string_view remaining(line);
 
     for (auto &value : values) {
-      value = next_token(remaining);
+      value = parsing::next_token(remaining);
 
       if (value.empty()) {
         throw std::invalid_argument("Unexpected number of columns");
       }
     }
 
-    if (!next_token(remaining).empty()) {
+    if (!parsing::next_token(remaining).empty()) {
       throw std::invalid_argument("Unexpected number of columns");
     }
 
@@ -490,34 +367,37 @@ FrameData read_frame(std::istream &file, std::streampos offset) {
     frame.symbols[i] = values[species_col];
 
     for (std::size_t j = 0; j < 3; ++j) {
-      frame.positions[base + j] = string_to_double(values[pos_col + j]);
+      frame.positions[base + j] =
+          parsing::string_to_double(values[pos_col + j]);
     }
 
     if (has_velocities) {
       for (std::size_t j = 0; j < 3; ++j) {
-        frame.velocities[base + j] = string_to_double(values[vel_col + j]);
+        frame.velocities[base + j] =
+            parsing::string_to_double(values[vel_col + j]);
       }
     }
 
     if (has_forces) {
       for (std::size_t j = 0; j < 3; ++j) {
-        frame.forces[base + j] = string_to_double(values[force_col + j]);
+        frame.forces[base + j] =
+            parsing::string_to_double(values[force_col + j]);
       }
     }
 
     if (has_unwrapped_positions) {
       for (std::size_t j = 0; j < 3; ++j) {
         frame.unwrapped_positions[base + j] =
-            string_to_double(values[unwrapped_pos_col + j]);
+            parsing::string_to_double(values[unwrapped_pos_col + j]);
       }
     }
 
     if (has_masses) {
-      frame.masses[i] = string_to_double(values[mass_col]);
+      frame.masses[i] = parsing::string_to_double(values[mass_col]);
     }
 
     if (has_groups) {
-      frame.groups[i] = parse_non_negative_int(values[group_col]);
+      frame.groups[i] = parsing::parse_non_negative_int(values[group_col]);
     }
   }
 
@@ -535,9 +415,7 @@ TrajectoryIndex index_frames(const std::string &filename) {
   bool saw_blank_line = false;
 
   while (std::getline(file, line)) {
-    if (std::ranges::all_of(line, [](unsigned char ch) {
-          return std::isspace(ch);
-        })) {
+    if (parsing::is_blank(line)) {
       saw_blank_line = true;
       continue;
     }
