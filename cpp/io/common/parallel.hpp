@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <exception>
-#include <ios>
+#include <iosfwd>
 #include <stdexcept>
 #include <string>
 #include <thread>
