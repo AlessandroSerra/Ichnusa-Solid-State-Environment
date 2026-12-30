@@ -23,6 +23,16 @@ inline std::ifstream open_input_file(const std::string &filename) {
   return file;
 }
 
+inline void seek_to_offset(std::istream &file, std::streampos offset) {
+  if (file.bad()) {
+    throw std::ios_base::failure("Invalid stream state");
+  }
+  file.clear();
+  if (!file.seekg(offset)) {
+    throw std::ios_base::failure("Unable to seek to frame offset");
+  }
+}
+
 inline void require_line(std::istream &file, std::string &line,
                          std::string_view io_error,
                          std::string_view eof_error) {

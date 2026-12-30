@@ -1,9 +1,7 @@
-#include <algorithm>
 #include <array>
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
-#include <exception>
 #include <fstream>
 #include <ios>
 #include <istream>
@@ -11,12 +9,12 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "../common/file_io.hpp"
+#include "../common/parallel.hpp"
 #include "../common/parsing.hpp"
 #include "parse_extxyz.hpp"
 
@@ -24,6 +22,7 @@ namespace isse::io::extxyz {
 
 namespace parsing = isse::io::parsing;
 namespace file_io = isse::io::file_io;
+namespace parallel = isse::io::parallel;
 
 namespace {
 
@@ -220,16 +219,7 @@ FrameHeader parse_frame_header(std::int64_t n_atoms,
 }
 
 FrameData read_frame(std::istream &file, std::streampos offset) {
-
-  if (file.bad()) {
-    throw std::ios_base::failure("Invalid stream state");
-  }
-  file.clear();
-
-  if (!file.seekg(offset)) {
-    throw std::ios_base::failure("Unable to seek to frame offset");
-  }
-
+  file_io::seek_to_offset(file, offset);
   std::string line;
 
   file_io::require_line(file, line, io_error, "Unable to read atom count");
@@ -449,73 +439,11 @@ FrameData read_frame(const std::string &filename, std::streampos offset) {
 std::vector<FrameData> read_frames(const std::string &filename,
                                    const std::vector<std::streampos> &offsets,
                                    std::size_t n_threads) {
-
-  if (n_threads == 0) {
-    throw std::invalid_argument("Number of threads must be positive");
-  }
-
-  if (offsets.empty()) {
-    throw std::invalid_argument("Offsets vector cannot be empty");
-  }
-
-  const std::size_t n_frames = offsets.size();
-
-  n_threads = std::min(n_threads, n_frames);
-
-  std::vector<FrameData> frames(n_frames);
-
-  if (n_threads == 1) {
-    auto file = file_io::open_input_file(filename);
-
-    for (std::size_t i = 0; i < n_frames; ++i) {
-      frames[i] = read_frame(file, offsets[i]);
-    }
-
-    return frames;
-  }
-
-  std::vector<std::exception_ptr> errors(n_threads);
-
-  std::vector<std::jthread> workers;
-  workers.reserve(n_threads);
-
-  const std::size_t quotient = n_frames / n_threads;
-  const std::size_t remainder = n_frames % n_threads;
-
-  std::size_t begin = 0;
-
-  for (std::size_t i = 0; i < n_threads; ++i) {
-    const std::size_t chunk_size = quotient + (i < remainder ? 1 : 0);
-    const std::size_t end = begin + chunk_size;
-
-    auto job = [i, begin, end, &frames, &offsets, &filename, &errors]() {
-      try {
-        auto file = file_io::open_input_file(filename);
-
-        for (std::size_t j = begin; j < end; ++j) {
-          frames[j] = read_frame(file, offsets[j]);
-        }
-
-      } catch (...) {
-        errors[i] = std::current_exception();
-      }
-    };
-
-    workers.emplace_back(job);
-    begin = end;
-  }
-
-  for (auto &worker : workers) {
-    worker.join();
-  }
-
-  for (const auto &error : errors) {
-    if (error) {
-      std::rethrow_exception(error);
-    }
-  }
-
-  return frames;
+  return parallel::read_frames<FrameData>(
+      filename, offsets, n_threads,
+      [](std::istream &file, std::streampos offset) {
+        return read_frame(file, offset);
+      });
 }
 
 } // namespace isse::io::extxyz
