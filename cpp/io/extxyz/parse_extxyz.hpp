@@ -29,7 +29,7 @@ struct PropertiesLayout {
 
 struct FrameHeader {
   std::int64_t n_atoms;
-  std::array<double, 9> cell;
+  std::array<double, 9> cell = {};
   PropertiesLayout layout;
   std::optional<double> timestep;
   std::optional<std::array<bool, 3>> pbc;
