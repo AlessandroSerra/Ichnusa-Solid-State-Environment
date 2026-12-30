@@ -3,6 +3,9 @@
 #include <cerrno>
 #include <filesystem>
 #include <fstream>
+#include <ios>
+#include <istream>
+#include <stdexcept>
 #include <string>
 #include <system_error>
 
@@ -18,6 +21,17 @@ inline std::ifstream open_input_file(const std::string &filename) {
         std::error_code(error != 0 ? error : EIO, std::generic_category()));
   }
   return file;
+}
+
+inline void require_line(std::istream &file, std::string &line,
+                         std::string_view io_error,
+                         std::string_view eof_error) {
+  if (!std::getline(file, line)) {
+    if (file.bad() || !file.eof()) {
+      throw std::ios_base::failure(std::string(io_error));
+    }
+    throw std::invalid_argument(std::string(eof_error));
+  }
 }
 
 } // namespace isse::io::file_io

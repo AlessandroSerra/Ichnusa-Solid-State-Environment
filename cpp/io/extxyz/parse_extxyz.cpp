@@ -27,6 +27,8 @@ namespace file_io = isse::io::file_io;
 
 namespace {
 
+constexpr std::string_view io_error = "Unable to read ExtXYZ file";
+
 std::int64_t parse_atom_count(std::string_view line) {
   return parsing::parse_positive_int(parsing::trim_left(line));
 }
@@ -230,24 +232,10 @@ FrameData read_frame(std::istream &file, std::streampos offset) {
 
   std::string line;
 
-  if (!std::getline(file, line)) {
-    if (file.bad() || !file.eof()) {
-      throw std::ios_base::failure("Unable to read ExtXYZ file");
-    }
-
-    throw std::invalid_argument("Unable to read atom count");
-  }
-
+  file_io::require_line(file, line, io_error, "Unable to read atom count");
   const std::int64_t n_atoms = parse_atom_count(line);
 
-  if (!std::getline(file, line)) {
-    if (file.bad() || !file.eof()) {
-      throw std::ios_base::failure("Unable to read ExtXYZ file");
-    }
-
-    throw std::invalid_argument("Unable to read frame header");
-  }
-
+  file_io::require_line(file, line, io_error, "Unable to read frame header");
   FrameData frame;
   frame.header = parse_frame_header(n_atoms, line);
 
@@ -345,14 +333,7 @@ FrameData read_frame(std::istream &file, std::streampos offset) {
   std::vector<std::string_view> values(n_columns);
 
   for (std::size_t i = 0; i < n; ++i) {
-    if (!std::getline(file, line)) {
-      if (file.bad() || !file.eof()) {
-        throw std::ios_base::failure("Unable to read ExtXYZ file");
-      }
-
-      throw std::invalid_argument("Incomplete ExtXYZ frame");
-    }
-
+    file_io::require_line(file, line, io_error, "Incomplete ExtXYZ frame");
     std::string_view remaining(line);
 
     for (auto &value : values) {
@@ -431,30 +412,18 @@ TrajectoryIndex index_frames(const std::string &filename) {
 
     const std::int64_t n_atoms = parse_atom_count(line);
 
-    if (std::getline(file, line)) {
-      const auto fields = parse_header(line);
-      traj_idx.has_time = traj_idx.has_time && fields.contains("Time");
+    file_io::require_line(file, line, io_error,
+                          "Unable to read line inside file");
+    const auto fields = parse_header(line);
+    traj_idx.has_time = traj_idx.has_time && fields.contains("Time");
 
-      if (!fields.contains("Lattice") || !fields.contains("Properties")) {
-        throw std::invalid_argument(
-            "Cannot parse ExtXYZ file without Properties or Lattice field");
-      }
-    } else {
-      if (file.bad() || !file.eof()) {
-        throw std::ios_base::failure("Unable to read ExtXYZ file");
-      }
-
-      throw std::invalid_argument("Unable to read line inside file");
+    if (!fields.contains("Lattice") || !fields.contains("Properties")) {
+      throw std::invalid_argument(
+          "Cannot parse ExtXYZ file without Properties or Lattice field");
     }
 
     for (std::int64_t i = 0; i < n_atoms; ++i) {
-      if (!std::getline(file, line)) {
-        if (file.bad() || !file.eof()) {
-          throw std::ios_base::failure("Unable to read ExtXYZ file");
-        }
-
-        throw std::invalid_argument("Incomplete ExtXYZ frame");
-      }
+      file_io::require_line(file, line, io_error, "Incomplete ExtXYZ frame");
     }
 
     traj_idx.offsets.push_back(offset);
