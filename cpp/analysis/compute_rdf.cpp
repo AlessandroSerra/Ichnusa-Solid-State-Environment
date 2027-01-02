@@ -53,7 +53,7 @@ void visit_rdf_pairs(std::span<const double> positions,
                      std::span<const double, 9> reduced_cell_inv,
                      bool is_orthorhombic, double r_max, std::size_t n_bins,
                      AddPair add_pair) {
-  const double dr = r_max / n_bins;
+  const double dr = r_max / static_cast<double>(n_bins);
   const double r_max_sq = r_max * r_max;
   std::size_t n = positions.size() / 3;
   std::array<double, 3> delta_cart;
@@ -128,7 +128,7 @@ RdfHistogramResult make_rdf_result(std::size_t n_frames, std::size_t n_pairs,
   }
   results.frame_rdf.resize(n_frames * n_pairs * n_bins, 0.0);
   results.bin_centers.resize(n_bins);
-  const double dr = r_max / n_bins;
+  const double dr = r_max / static_cast<double>(n_bins);
   for (std::size_t i = 0; i < n_bins; ++i) {
     results.bin_centers[i] = (static_cast<double>(i) + 0.5) * dr;
   }
@@ -153,9 +153,8 @@ std::size_t validate_rdf_batch(std::span<const double> positions, double r_max,
     throw std::invalid_argument(
         "Unable to compute RDF with less than two atoms");
   }
-  if (!std::ranges::all_of(positions, [](double value) {
-        return std::isfinite(value);
-      })) {
+  if (!std::ranges::all_of(positions,
+                           [](double value) { return std::isfinite(value); })) {
     throw std::invalid_argument("RDF positions must be finite");
   }
 
@@ -191,7 +190,7 @@ RdfHistogramResult compute_rdf(std::span<const double> positions,
 
   const auto n_atoms = validate_rdf_batch(positions, r_max, n_bins, n_frames);
   auto results = make_rdf_result(n_frames, 1, n_bins, r_max);
-  const double dr = r_max / n_bins;
+  const double dr = r_max / static_cast<double>(n_bins);
   std::span<double> frame_rdf_view(results.frame_rdf);
   const std::size_t frame_size = n_atoms * 3;
 
@@ -270,7 +269,7 @@ RdfHistogramResult compute_partial_rdf(
   const std::span<double> frame_rdf(results.frame_rdf);
   const std::size_t frame_size = n_atoms * 3;
   const std::size_t rdf_size = n_pairs * n_bins;
-  const double dr = r_max / n_bins;
+  const double dr = r_max / static_cast<double>(n_bins);
   run_frame_jobs(n_frames, n_threads, [&](std::size_t begin, std::size_t end) {
     for (std::size_t frame = begin; frame < end; ++frame) {
       const auto counts = frame_rdf.subspan(frame * rdf_size, rdf_size);
